@@ -130,6 +130,23 @@ public enum Panel {
         try child.run()
     }
 
+    /// Holds the host lock for this process's lifetime. Returns false when
+    /// another host already owns it, so racing `serve` launches leave one host.
+    nonisolated(unsafe) private static var hostLock: Int32 = -1
+
+    public static func claimHost() -> Bool {
+        let dir = RaptorPaths.cacheDir()
+        try? FileManager.default.createDirectory(atPath: dir, withIntermediateDirectories: true)
+        let fd = Darwin.open(dir + "/panel.lock", O_RDWR | O_CREAT | O_CLOEXEC, 0o600)
+        guard fd >= 0 else { return true } // Cannot lock: keep the old behavior.
+        guard flock(fd, LOCK_EX | LOCK_NB) == 0 else {
+            Darwin.close(fd)
+            return false
+        }
+        hostLock = fd
+        return true
+    }
+
     /// Sends one request and reads one reply.
     public static func call(_ req: Request) throws -> Reply {
         var req = req
@@ -177,7 +194,8 @@ public enum Panel {
             } catch {
                 throw errUnavailable
             }
-            let deadline = Date().addingTimeInterval(3)
+            // A first launch of a new binary can take several seconds.
+            let deadline = Date().addingTimeInterval(10)
             while true {
                 do {
                     reply = try call(req)

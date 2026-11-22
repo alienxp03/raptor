@@ -151,7 +151,8 @@ function M.setup(options)
 		table.insert(panel_args, mode)
 		table.insert(panel_args, "--open-animation")
 		table.insert(panel_args, tostring(cfg.open_animation))
-		local panel_result = panel_bin and rex.exec(panel_args, { timeout = 5 })
+		-- A cold host start (first launch after install) can take several seconds.
+		local panel_result = panel_bin and rex.exec(panel_args, { timeout = 12 })
 		if panel_result ~= nil and panel_result.ok then
 			return { ui = "native" }
 		end

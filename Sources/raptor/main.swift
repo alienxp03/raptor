@@ -214,6 +214,8 @@ case "serve":
     // Resident panel host: owns the NSPanel and the backend child. Spawned
     // detached by the panel client when the socket is missing; under Rex's
     // process chain so file-access grants are inherited.
+    // A racing second launch exits; the first host keeps the socket.
+    guard Panel.claimHost() else { exit(0) }
     MainActor.assumeIsolated { HostMain.run() }
 case "panel":
     let (values, _, _) = Flags.parse(sub, valueFlags: ["mode", "repo", "open-animation"])

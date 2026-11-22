@@ -42,7 +42,7 @@ local function check(case)
 			new_layer = function() error("the terminal picker was removed", 0) end,
 		},
 		exec = function(args, options)
-			assert(options.timeout == 5)
+			assert(options.timeout == 12)
 			commands[#commands + 1] = args
 			if args[8] == "panel" then return { ok = case.ipc == true } end
 			assert(args[1] == "/usr/bin/open", "Discovery must not invoke brew, a shell, or PATH tools")
