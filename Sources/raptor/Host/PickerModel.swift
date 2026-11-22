@@ -237,6 +237,8 @@ final class PickerModel: ObservableObject {
     var onClose: (() -> Void)?
     var onDismiss: (() -> Void)?
     var onFocusSearch: (() -> Void)?
+    /// Puts the caret in the new-worktree Branch field.
+    var onFocusBranch: (() -> Void)?
     var onAdvanceFormFocus: ((Bool) -> Void)?
     private var queryTask: Task<Void, Never>?
     private var previewTask: Task<Void, Never>?
@@ -339,6 +341,8 @@ final class PickerModel: ObservableObject {
     func setPresented(_ visible: Bool) {
         guard visible != presented, !closed else { return }
         presented = visible
+        // A resident create form reopens with the caret in Branch.
+        if visible, page == .create, createdPath == nil { onFocusBranch?() }
         if !visible {
             // Rex can acknowledge a result while this resident picker is hidden.
             // Keep rows for instant reopen, but revalidate their unread flags.
@@ -949,7 +953,7 @@ final class PickerModel: ObservableObject {
         queryTask?.cancel(); previewTask?.cancel(); operationTask?.cancel(); themeTask?.cancel()
         deletionPreviewTask?.cancel()
         prGeneration += 1; prTask?.cancel()
-        onAdvanceFormFocus = nil; onFocusSearch = nil
+        onAdvanceFormFocus = nil; onFocusSearch = nil; onFocusBranch = nil
         backend.close()
         onClose?()
     }
@@ -1126,7 +1130,7 @@ final class PickerModel: ObservableObject {
         query = ""
         changingContext = false
         scheduleQuery(immediate: true)
-        if newPage != .create { onFocusSearch?() }
+        if newPage == .create { onFocusBranch?() } else { onFocusSearch?() }
     }
 
     func move(_ delta: Int) {
@@ -1252,6 +1256,7 @@ final class PickerModel: ObservableObject {
         resetBranchDefault()
         applyBranchDefault()
         schedulePreview(immediate: true)
+        onFocusBranch?()
     }
 
     /// Forget only the recovery UI, never remove the created worktree.
@@ -2397,7 +2402,7 @@ final class PickerModel: ObservableObject {
         targets = saved.targets; target = saved.target
         loading = false; error = nil; pullRequest = nil; prReturn = nil
         changingContext = false
-        if page == .create { scheduleQuery(immediate: true) }
+        if page == .create { scheduleQuery(immediate: true); onFocusBranch?() }
         else { onFocusSearch?() }
     }
 

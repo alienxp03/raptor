@@ -73,6 +73,7 @@ struct PickerView: View {
         .task(id: ObjectIdentifier(model)) {
             guard !Task.isCancelled else { return }
             model.onFocusSearch = { field = .search }
+            model.onFocusBranch = { focusBranch() }
             model.onAdvanceFormFocus = { advanceFormFocus(backward: $0) }
         }
         .onChange(of: model.shortcutsPresented) { _, shown in
@@ -93,6 +94,7 @@ struct PickerView: View {
             model.basePickerPresented = false
             selectedInitialDefault = false
             field = page == .pr ? .pullRequest : (page == .create ? .branch : .search)
+            if page == .create { focusBranch() }
         }
         .onChange(of: model.renameCandidate?.id) { _, id in
             if id == nil { field = .search }
@@ -629,26 +631,15 @@ struct PickerView: View {
             }
             HStack(spacing: 10) {
                 formLabel("Base")
-                Button { presentBasePicker() } label: {
-                    HStack {
-                        Text(model.base.isEmpty ? "Choose a local branch…" : model.base)
-                            .foregroundStyle(model.base.isEmpty ? PickerStyle.foreground.opacity(0.45) : PickerStyle.foreground)
-                        Spacer()
-                        dropdownChevron(highlighted: field == .base || model.basePickerPresented)
-                    }
-                    .font(.system(size: 12))
-                    .modifier(PickerDropdownControl(highlighted: field == .base || model.basePickerPresented))
-                }
-                .buttonStyle(.plain).focusable().focused($field, equals: .base)
-                .focusEffectDisabled()
-                .onKeyPress(keys: [.upArrow, .downArrow, .return], phases: [.down, .repeat]) { _ in
+                optionButton(model.base.isEmpty ? "Choose a local branch…" : model.base,
+                             presented: model.basePickerPresented, focused: field == .base,
+                             identifier: "create-base", placeholder: model.base.isEmpty, fill: true,
+                             help: "Open with Up, Down, Return, or Space. Search local branches; Return selects.") {
                     presentBasePicker()
-                    return .handled
                 }
+                .focused($field, equals: .base)
                 .disabled(model.createdPath != nil || model.loading)
-                .help("Open with Up, Down, or Return. Search local branches; Return selects.")
                 .accessibilityLabel("Base branch: \(model.base)")
-                .accessibilityIdentifier("create-base")
                 .popover(isPresented: $model.basePickerPresented, arrowEdge: .bottom) {
                     BranchPickerPopover(current: model.base, initialBranches: model.branches,
                         search: { try await model.searchBaseBranches($0) },
@@ -714,10 +705,10 @@ struct PickerView: View {
             }
             .focused($field, equals: .agent)
             .popover(isPresented: $model.agentPickerPresented, arrowEdge: .bottom) {
-                AgentOptionPopover(
-                    options: [AgentOptionPopover.Option(id: "none", label: "No agent")]
-                        + model.agentChoices.map { AgentOptionPopover.Option(id: $0, label: model.agentDisplayName($0)) },
-                    current: model.agent) { value in
+                DropdownPopover(
+                    options: [DropdownPopover.Option(id: "none", label: "No agent")]
+                        + model.agentChoices.map { DropdownPopover.Option(id: $0, label: model.agentDisplayName($0)) },
+                    current: model.agent, identifier: "agent-option-picker", optionIdentifier: "agent-option") { value in
                         model.selectAgent(value)
                     }
             }
@@ -736,14 +727,15 @@ struct PickerView: View {
             .disabled(model.agent == "none" || model.agentCatalogModels.isEmpty)
             .help(model.selectedModelLabel)
             .popover(isPresented: $model.agentModelPickerPresented, arrowEdge: .bottom) {
-                AgentOptionPopover(
+                DropdownPopover(
                     options: model.agentCatalogModels.map { row in
-                        AgentOptionPopover.Option(
+                        DropdownPopover.Option(
                             id: row.selectionID, label: row.selectionID,
                             detail: agentModelDetail(row))
                     },
                     current: model.selectedModelOptionID,
-                    emptyMessage: model.agentCatalogLoading ? "Discovering models…" : (model.agentCatalogWarning ?? "No models found")) { value in
+                    emptyMessage: model.agentCatalogLoading ? "Discovering models…" : (model.agentCatalogWarning ?? "No models found"),
+                    monospaced: true, identifier: "agent-option-picker", optionIdentifier: "agent-model-option") { value in
                         if let row = model.agentCatalogModels.first(where: { $0.selectionID == value }) {
                             model.selectAgentModel(row)
                         }
@@ -771,11 +763,12 @@ struct PickerView: View {
             .focused($field, equals: .agentReasoning)
             .disabled(model.agent == "none" || model.agentReasoningChoices.isEmpty)
             .popover(isPresented: $model.agentReasoningPickerPresented, arrowEdge: .bottom) {
-                AgentOptionPopover(
+                DropdownPopover(
                     options: model.agentReasoningChoices.map { level in
-                        AgentOptionPopover.Option(id: level)
+                        DropdownPopover.Option(id: level)
                     },
-                    current: model.selectedReasoningLabel) { value in
+                    current: model.selectedReasoningLabel,
+                    identifier: "agent-option-picker", optionIdentifier: "agent-reasoning-option") { value in
                         model.selectAgentReasoning(value)
                     }
             }
@@ -796,8 +789,11 @@ struct PickerView: View {
             .foregroundStyle(highlighted ? PickerStyle.selection : PickerStyle.secondaryText)
     }
 
+    /// The one trigger for every dropdown: same surface, chevron, hover, focus, and open keys.
     private func optionButton(_ title: String, presented: Bool, focused: Bool, identifier: String,
-                              monospaced: Bool = false, action: @escaping () -> Void) -> some View {
+                              monospaced: Bool = false, placeholder: Bool = false, fill: Bool = false,
+                              fontSize: CGFloat = 12, help: String? = nil,
+                              action: @escaping () -> Void) -> some View {
         let highlighted = focused || presented
         let hovered = hoveredAgentControl == identifier
         return Button {
@@ -806,17 +802,19 @@ struct PickerView: View {
         } label: {
             HStack(spacing: 9) {
                 Text(title)
-                    .font(.system(size: 12, weight: .regular, design: monospaced ? .monospaced : .default))
+                    .font(.system(size: fontSize, weight: .regular, design: monospaced ? .monospaced : .default))
                     .lineLimit(1).truncationMode(.middle)
+                    .foregroundStyle(placeholder ? PickerStyle.foreground.opacity(0.45) : PickerStyle.foreground.opacity(0.9))
+                if fill { Spacer(minLength: 0) }
                 dropdownChevron(highlighted: highlighted || hovered)
             }
-            .foregroundStyle(PickerStyle.foreground.opacity(0.9))
             .modifier(PickerDropdownControl(highlighted: highlighted, hovered: hovered))
         }
         .buttonStyle(.plain)
         .focusable()
         .focusEffectDisabled()
-        .onKeyPress(keys: [.upArrow, .downArrow, .return], phases: [.down, .repeat]) { _ in
+        .onKeyPress(keys: PickerDropdownControl.openKeys, phases: [.down, .repeat]) { _ in
+            guard !presented else { return .handled }
             action()
             return .handled
         }
@@ -824,7 +822,7 @@ struct PickerView: View {
             if hovering { hoveredAgentControl = identifier }
             else if hoveredAgentControl == identifier { hoveredAgentControl = nil }
         }
-        .help(title)
+        .help(help ?? title)
         .accessibilityIdentifier(identifier)
     }
 
@@ -894,6 +892,18 @@ struct PickerView: View {
                   editor.isFieldEditor, editor.string == value else { return }
             editor.selectAll(nil)
             selectedInitialDefault = true
+        }
+    }
+
+    /// The Branch field may mount after the page switch; retry on the next turn.
+    private func focusBranch() {
+        guard model.page == .create, model.createdPath == nil else { return }
+        baseReturnFocus = .base
+        field = .branch
+        DispatchQueue.main.async {
+            guard model.page == .create, model.createdPath == nil, !model.hasPopover,
+                  !model.basePickerPresented, !model.targetPickerPresented else { return }
+            field = .branch
         }
     }
 
@@ -1064,34 +1074,21 @@ struct PickerView: View {
         HStack(spacing: model.isForm ? 10 : 6) {
             if model.isForm { formLabel("Open in") }
             else { Text("Open in:").font(.system(size: 11)).foregroundStyle(PickerStyle.foreground.opacity(0.75)) }
-            Button {
-                guard !model.targetPickerPresented else { return }
+            optionButton(PickerModel.targetLabel(model.target), presented: model.targetPickerPresented,
+                         focused: field == .target, identifier: "open-target", fontSize: model.isForm ? 12 : 11,
+                         help: "Choose where to open. Press Ctrl+O or Ctrl+Shift+O to change.") {
                 model.targetPickerPresented = true
-            } label: {
-                HStack(spacing: 8) {
-                    Text(PickerModel.targetLabel(model.target))
-                    dropdownChevron(highlighted: field == .target || model.targetPickerPresented)
-                }
-                .font(.system(size: model.isForm ? 12 : 11, weight: .medium))
-                .foregroundStyle(PickerStyle.foreground.opacity(0.9))
-                .modifier(PickerDropdownControl(highlighted: field == .target || model.targetPickerPresented))
             }
-            .buttonStyle(.plain)
-            .focusable().focused($field, equals: .target)
-            .focusEffectDisabled()
+            .focused($field, equals: .target)
             .fixedSize().disabled(model.busy || model.targets.isEmpty)
-            .onKeyPress(keys: [.upArrow, .downArrow, .return], phases: [.down, .repeat]) { _ in
-                model.targetPickerPresented = true
-                return .handled
-            }
-            .help("Choose where to open. Press Ctrl+O or Ctrl+Shift+O to change.")
             .accessibilityLabel("Open in: \(PickerModel.targetLabel(model.target))")
-            .accessibilityIdentifier("open-target")
             .popover(isPresented: $model.targetPickerPresented, arrowEdge: .bottom) {
-                TargetPickerPopover(targets: model.targets, current: model.target, choose: { value in
-                    model.target = value
-                    model.targetPickerPresented = false
-                })
+                DropdownPopover(
+                    options: model.targets.map { DropdownPopover.Option(id: $0, label: PickerModel.targetLabel($0)) },
+                    current: model.target, identifier: "target-picker", optionIdentifier: "target-option") { value in
+                        model.target = value
+                        model.targetPickerPresented = false
+                    }
             }
             if !model.isForm {
                 Text("⌃O").font(.system(size: 10)).foregroundStyle(PickerStyle.foreground.opacity(0.65))
@@ -1136,6 +1133,9 @@ struct PickerView: View {
 
 // All selector triggers share one themed surface, radius, outline and focus state.
 private struct PickerDropdownControl: ViewModifier {
+    /// Keys that open a focused dropdown: arrows, Return, keypad Enter, and Space.
+    static let openKeys: Set<KeyEquivalent> = DropdownKeys.choose.union([.upArrow, .downArrow])
+
     let highlighted: Bool
     var hovered = false
 

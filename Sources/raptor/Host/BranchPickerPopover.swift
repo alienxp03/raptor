@@ -45,7 +45,7 @@ struct BranchPickerPopover: View {
                 .accessibilityLabel("Search local base branches")
                 .accessibilityIdentifier("base-search")
                 .onSubmit {} // Never submit the worktree form beneath this popover.
-                .onKeyPress(keys: [.upArrow, .downArrow, .return, .escape],
+                .onKeyPress(keys: [.upArrow, .downArrow, .return, DropdownKeys.keypadEnter, .escape],
                             phases: [.down, .repeat], action: handleKey)
                 .padding(.horizontal, 9)
                 .frame(height: PickerStyle.searchFieldHeight)
@@ -67,11 +67,11 @@ struct BranchPickerPopover: View {
         }
         .font(.system(size: PickerStyle.bodyFontSize))
         .foregroundStyle(PickerStyle.foreground)
-        .frame(width: 360, height: popoverHeight)
+        .frame(width: PickerStyle.dropdownWidth, height: popoverHeight)
         .pickerGlass()
         .tint(PickerStyle.selection)
         .submitScope()
-        .onKeyPress(keys: [.upArrow, .downArrow, .return, .escape],
+        .onKeyPress(keys: [.upArrow, .downArrow, .return, DropdownKeys.keypadEnter, .escape],
                     phases: [.down, .repeat], action: handleKey)
         .task {
             await Task.yield()
@@ -129,33 +129,16 @@ struct BranchPickerPopover: View {
     }
 
     private func branchRow(_ branch: String) -> some View {
-        let isSelected = selected == branch
-        return Button { accept(branch) } label: {
-            Text(branch)
-                .lineLimit(1)
-                .truncationMode(.middle)
-                .font(.system(size: PickerStyle.rowFontSize, weight: isSelected ? .medium : .regular))
-                .foregroundStyle(isSelected ? PickerStyle.selectionText : PickerStyle.foreground)
-                .frame(maxWidth: .infinity, alignment: .leading)
-                .padding(.horizontal, PickerStyle.rowInset)
-                .frame(height: PickerStyle.rowHeight)
-                .background {
-                    if isSelected { RoundedRectangle(cornerRadius: 9).fill(PickerStyle.selectionBackground) }
-                }
-                .contentShape(Rectangle())
-        }
-        .buttonStyle(.plain)
-        .help(branch)
-        .accessibilityLabel(branch)
-        .accessibilityValue(isSelected ? "Selected" : "")
-        .accessibilityIdentifier("base-option:\(branch)")
+        DropdownRow(label: branch, isSelected: selected == branch, isCurrent: branch == current) { accept(branch) }
+            .onHover { if $0 { selected = branch } }
+            .accessibilityIdentifier("base-option:\(branch)")
     }
 
     private func handleKey(_ press: KeyPress) -> KeyPress.Result {
         switch press.key {
         case .upArrow: move(-1)
         case .downArrow: move(1)
-        case .return:
+        case .return, DropdownKeys.keypadEnter:
             if press.phase == .down, let selected, visibleBranches.contains(selected) { accept(selected) }
         case .escape:
             if press.phase == .down { dismiss() }

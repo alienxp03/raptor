@@ -19,6 +19,8 @@ enum PickerStyle {
     static let formControlRadius: CGFloat = 10
     static let horizontalInset: CGFloat = 10
     static let listInset: CGFloat = 6
+    /// Every dropdown list popover shares one width.
+    static let dropdownWidth: CGFloat = 360
     static let rowInset: CGFloat = 12
     static let createHeight: CGFloat = 240
     static let searchHeight: CGFloat = 40
