@@ -108,6 +108,11 @@ public struct UnavailableError: Error, CustomStringConvertible {
     public var description: String { message }
 }
 
+/// The host dropped the connection without replying.
+struct HostClosedError: Error {
+    var reason: String
+}
+
 public enum Panel {
     public static let errUnavailable = UnavailableError()
 
@@ -157,8 +162,8 @@ public enum Panel {
             throw errUnavailable
         }
         defer { close(fd) }
-        // Go: SetDeadline(now + 2s) over the whole exchange.
-        setDeadline(fd: fd, seconds: 2)
+        // The host answers after showing the panel; a cold first show can be slow.
+        setDeadline(fd: fd, seconds: 8)
         setBlocking(fd: fd)
         guard let payload = try? JSONEncoder().encode(req) else {
             throw PanelError(message: "encode panel request")
@@ -168,7 +173,15 @@ public enum Panel {
         if !writeAll(fd: fd, data: wire) {
             throw errUnavailable
         }
-        let line = try readLine(fd: fd)
+        // A reply never comes from a host that died mid-request (for example
+        // after losing its WindowServer connection). That reads as end of
+        // stream or a reset, which means the host is gone, not that it refused.
+        let line: Data
+        do {
+            line = try readLine(fd: fd)
+        } catch let e as HostClosedError {
+            throw UnavailableError(message: "panel host closed the connection: \(e.reason)")
+        }
         do {
             return try JSONDecoder().decode(Reply.self, from: line)
         } catch {
@@ -194,9 +207,16 @@ public enum Panel {
             } catch {
                 throw errUnavailable
             }
-            // A first launch of a new binary can take several seconds.
+            // A first launch of a new binary can take several seconds. A dying
+            // host can still hold the lock, so the first spawn may exit at
+            // once; spawn again about once a second while nothing answers.
             let deadline = Date().addingTimeInterval(10)
+            var nextSpawn = Date().addingTimeInterval(1)
             while true {
+                if Date() >= nextSpawn {
+                    try? spawnServe()
+                    nextSpawn = Date().addingTimeInterval(1)
+                }
                 do {
                     reply = try call(req)
                     err = nil
@@ -223,6 +243,9 @@ public enum Panel {
     static func dial(path: String, timeout: TimeInterval) -> Int32? {
         let fd = socket(AF_UNIX, SOCK_STREAM, 0)
         guard fd >= 0 else { return nil }
+        // Writing to a host that just died must fail, not kill this process.
+        var one: Int32 = 1
+        setsockopt(fd, SOL_SOCKET, SO_NOSIGPIPE, &one, socklen_t(MemoryLayout<Int32>.size))
         var addr = sockaddr_un()
         addr.sun_family = sa_family_t(AF_UNIX)
         let bytes = Array(path.utf8)
@@ -294,8 +317,14 @@ public enum Panel {
         var chunk = [UInt8](repeating: 0, count: 4096)
         while true {
             let n = read(fd, &chunk, chunk.count)
-            if n <= 0 {
-                throw PanelError(message: "panel host closed the connection: \(errnoText())")
+            if n == 0 {
+                throw HostClosedError(reason: "end of stream")
+            }
+            if n < 0 {
+                if errno == ECONNRESET || errno == EPIPE {
+                    throw HostClosedError(reason: errnoText())
+                }
+                throw PanelError(message: "panel host did not answer: \(errnoText())")
             }
             buffer.append(contentsOf: chunk[0..<n])
             if let newlineIndex = buffer.firstIndex(of: UInt8(ascii: "\n")) {

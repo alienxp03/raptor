@@ -159,8 +159,10 @@ function M.setup(options)
 		if mode == "pr" then
 			error("raptor: Opening a pull request requires the native picker", 0)
 		end
-		error("raptor: the native picker could not be opened; run "
-			.. (panel_bin or cfg.bin) .. " serve and try again", 0)
+		local detail = panel_result and (panel_result.stderr or ""):gsub("%s+$", ""):sub(1, 300) or ""
+		error("raptor: the native picker could not be opened"
+			.. (detail ~= "" and (" (" .. detail .. ")") or "")
+			.. "; run " .. (panel_bin or cfg.bin) .. " serve and try again", 0)
 	end
 
 	rex.action({
