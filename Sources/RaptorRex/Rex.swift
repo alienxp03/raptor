@@ -19,12 +19,14 @@ public struct Ctx: Equatable {
     public var block: String
     public var client: String
     public var title: String
+    public var host: String
 
-    public init(session: String = "", block: String = "", client: String = "", title: String = "") {
+    public init(session: String = "", block: String = "", client: String = "", title: String = "", host: String = "") {
         self.session = session
         self.block = block
         self.client = client
         self.title = title
+        self.host = host
     }
 }
 
@@ -60,6 +62,22 @@ public extension Rex {
 
     static func runQuiet(_ args: String...) {
         _ = try? run(args)
+    }
+
+    /// The session holding a block. Rex panes carry REX_BLOCK but no longer
+    /// REX_SESSION, so context started inside a pane resolves it here.
+    static func sessionOfBlock(_ blockID: String) -> String {
+        guard !blockID.isEmpty,
+              let body = try? JSONSerialization.data(withJSONObject: [
+                  "queries": [""], "kinds": ["session"], "context": ["block_id": blockID],
+              ]),
+              let out = try? run(["api", "call", "target.resolve", String(decoding: body, as: UTF8.self)]),
+              let json = try? JSONSerialization.jsonObject(with: Data(out.utf8)) as? [String: Any],
+              let first = (json["results"] as? [[String: Any]])?.first,
+              first["status"] as? String == "resolved",
+              let target = first["target"] as? [String: Any],
+              let session = target["session_id"] as? String else { return "" }
+        return session
     }
 
     /// Do targets a client (e.g. session.select). Remote Control required.
@@ -155,7 +173,13 @@ public extension Rex {
 
     /// BlockCwdInSession avoids inheriting an unrelated caller's REX_SESSION when
     /// a backend was explicitly given context for another session.
-    static func blockCwdInSession(_ sessionID: String, _ blockID: String) -> String {
+    static func blockCwdInSession(_ sessionID: String, _ blockID: String, host: String = "") -> String {
+        (try? blockCwdChecked(sessionID, blockID, host: host)) ?? ""
+    }
+
+    /// blockCwdInSession that tells a failed query (thrown) from a pane with no
+    /// known directory (""). A timeout bounds the call.
+    static func blockCwdChecked(_ sessionID: String, _ blockID: String, host: String = "", timeout: Int? = nil) throws -> String {
         if blockID.isEmpty { return "" }
         // Resolve reported cwd and foreground fallback in one Rex invocation.
         let script = "local ok, r = pcall(rex.block.call, 'com.superlogical.terminal', 'pwd', { block_id = '\(blockID)' }) "
@@ -168,7 +192,7 @@ public extension Rex {
             args.append(contentsOf: ["-s", sessionID])
         }
         args.append(contentsOf: ["-b", blockID, "-e", script])
-        guard let out = try? run(args) else { return "" }
+        let out = try timeout.map { try runOnBounded(host, $0, args) } ?? runOn(host, args)
         return reportedDirectory(out.trimmingCharacters(in: .whitespacesAndNewlines))
     }
 
@@ -268,13 +292,18 @@ public extension Rex {
         "/usr/local/bin/zoxide",
     ]
 
+    /// One SSH connection tries every candidate; each connection costs ~0.5s.
+    static var remoteZoxideScript: String {
+        let script = "for z in " + remoteZoxideCandidates.joined(separator: " ")
+            + #"; do command -v "$z" >/dev/null 2>&1 && exec "$z" query -l; done; exit 127"#
+        return "sh -c '" + script + "'"
+    }
+
     static func remoteZoxideOut(_ host: String) throws -> String {
-        for zoxide in remoteZoxideCandidates {
-            let r = try? runCmd(dir: "", timeout: 8, name: "ssh",
-                args: ["-o", "BatchMode=yes", "-o", "ConnectTimeout=4", host, zoxide + " query -l"])
-            if let r, r.code == 0 {
-                return r.stdout
-            }
+        let r = try? runCmd(dir: "", timeout: 8, name: "ssh",
+            args: ["-o", "BatchMode=yes", "-o", "ConnectTimeout=4", host, remoteZoxideScript])
+        if let r, r.code == 0 {
+            return r.stdout
         }
         throw RexError("zoxide is unavailable on \(host)")
     }

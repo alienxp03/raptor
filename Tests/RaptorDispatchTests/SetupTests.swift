@@ -75,7 +75,7 @@ final class SetupTests: XCTestCase {
                 var caught: Error?
                 do {
                     _ = try RaptorDispatch.dispatch(target: "pane_right", dir: path, ctx: ctx,
-                                                    cfg: RaptorConfig.default())
+                                                    cfg: RaptorConfig.default(), launch: ["claude", "--model", "opus"])
                 } catch {
                     caught = error
                 }
@@ -83,6 +83,7 @@ final class SetupTests: XCTestCase {
                 let calls = try readText(log)
                 XCTAssertTrue(calls.contains("--json -- /bin/sh -c"), calls)
                 XCTAssertTrue(calls.contains(" setup --path "), calls)
+                XCTAssertTrue(calls.contains("&& { 'claude' '--model' 'opus'"), calls)
                 XCTAssertFalse(calls.contains("send "), calls)
                 let stateDir = (env.get("XDG_STATE_HOME") ?? "") + "/raptor/pullrequest"
                 let files = try FileManager.default.contentsOfDirectory(atPath: stateDir).filter { $0.hasSuffix(".json") }

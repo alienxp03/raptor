@@ -21,6 +21,27 @@ final class AgentLaunchTests: XCTestCase {
             ["--model", "gpt-6-luna"])
     }
 
+    func testClaudeArguments() {
+        XCTAssertEqual(
+            AgentLaunch.arguments(agent: "claude", provider: "", model: "opus", reasoning: "xhigh"),
+            ["--model", "opus", "--effort", "xhigh"])
+        XCTAssertEqual(
+            AgentLaunch.arguments(agent: "claude", provider: "", model: ClaudeModels.defaultModelID, reasoning: ""), [])
+        XCTAssertTrue(ClaudeModels.catalog().models.contains { $0.isDefault })
+    }
+
+    func testCommandStartsWithTheAgentExecutable() {
+        XCTAssertEqual(
+            AgentLaunch.command(agent: "codex", provider: "", model: "gpt-6-luna", reasoning: ""),
+            ["codex", "--model", "gpt-6-luna"])
+        XCTAssertEqual(
+            AgentLaunch.command(agent: "claude", provider: "", model: "default", reasoning: ""), ["claude"])
+        XCTAssertEqual(
+            AgentLaunch.command(agent: "claude", provider: "", model: "", reasoning: ""), ["claude"])
+        XCTAssertNil(AgentLaunch.command(agent: "unknown", provider: "", model: "", reasoning: ""))
+        XCTAssertNil(AgentLaunch.command(agent: "none", provider: "", model: "m", reasoning: ""))
+    }
+
     func testDefaultReasoningOmitsFlag() {
         for reasoning in [AgentLaunch.defaultReasoning, "", "  "] {
             XCTAssertEqual(

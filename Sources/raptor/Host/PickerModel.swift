@@ -43,6 +43,8 @@ final class PickerModel: ObservableObject {
             .init(title: "Review worktrees for deletion", keys: "⇧⌘X", group: "Sessions", keywords: "shift command cmd x remove delete branch repo"),
             .init(title: "Pin or unpin row", keys: "⇧⌘P", group: "Actions", keywords: "shift command cmd p session directory favourite"),
             .init(title: "Checkout pull request", keys: "⇧⌘C", group: "Actions", keywords: "shift command cmd c pr github clone checkout"),
+            .init(title: "Filter by machine", keys: "⌃S", group: "Navigation", keywords: "ctrl control s host machine remote local server filter"),
+            .init(title: "Previous machine filter", keys: "⌃⇧S", group: "Navigation", keywords: "ctrl control shift s host machine remote local server filter"),
             .init(title: "Next open target", keys: "⌃O", group: "Actions", keywords: "ctrl control o tab window destination"),
             .init(title: "Previous open target", keys: "⌃⇧O", group: "Actions", keywords: "ctrl control shift o tab window destination"),
             .init(title: "Toggle split mode", keys: "⌃P", group: "Actions", keywords: "ctrl control p pane cancel")
@@ -62,7 +64,7 @@ final class PickerModel: ObservableObject {
         }
         if page == .create {
             entries += [
-                .init(title: "Next agent", keys: "⌃⌥O", group: "Forms", keywords: "ctrl control option alt o cycle agent pi codex"),
+                .init(title: "Next agent", keys: "⌃⌥O", group: "Forms", keywords: "ctrl control option alt o cycle agent pi claude codex"),
                 .init(title: "Next model", keys: "⌃⌥M", group: "Forms", keywords: "ctrl control option alt m cycle agent model"),
                 .init(title: "Next reasoning level", keys: "⌃⌥R", group: "Forms", keywords: "ctrl control option alt r cycle reasoning effort thinking")
             ]
@@ -124,6 +126,14 @@ final class PickerModel: ObservableObject {
             }
         }
     }
+    /// Machine filter for the launcher: "" shows every machine, otherwise one
+    /// host label from sessionHosts. The backend already lists the origin
+    /// machine first; this narrows the list to one machine.
+    @Published private(set) var hostFilter = "" {
+        didSet {
+            if hostFilter != oldValue && !changingContext { scheduleQuery(freshQuery: true) }
+        }
+    }
     @Published var items: [PickerItem] = []
     @Published private(set) var sessionHosts: [HostHeader] = []
     @Published var selectedID: String?
@@ -133,7 +143,7 @@ final class PickerModel: ObservableObject {
     @Published var targets: [String] = []
     @Published var target = ""
     // Agent launch selections ride the create/dispatch request.
-    @Published private(set) var agentChoices: [String] = ["pi", "codex"]
+    @Published private(set) var agentChoices: [String] = ["pi", "claude", "codex"]
     @Published private(set) var agent = "none"
     @Published private(set) var agentProvider = ""
     @Published private(set) var agentModel = ""
@@ -143,7 +153,9 @@ final class PickerModel: ObservableObject {
     @Published private(set) var agentCatalogWarning: String?
     private var agentCatalogsRequested = Set<String>()
     private var agentDefaultsApplied = false
-    private var createdLaunch: (agent: String, provider: String, model: String, reasoning: String)?
+    private typealias AgentSelection = (agent: String, provider: String, model: String, reasoning: String)
+    private var createdLaunch: AgentSelection?
+    private var createdDestination: (target: String, session: String, window: String?, block: String?)?
     @Published var repo: String? {
         didSet {
             if repo != oldValue {
@@ -170,7 +182,14 @@ final class PickerModel: ObservableObject {
     @Published var destination: String?
     @Published var validationError: String?
     @Published var previewReady = false
-    @Published var createdPath: String?
+    @Published var createdPath: String? {
+        didSet {
+            if oldValue != createdPath || createdPath == nil {
+                createdLaunch = nil
+                createdDestination = nil
+            }
+        }
+    }
     @Published var loading = false
     @Published var busy = false
     @Published var error: String?
@@ -237,6 +256,8 @@ final class PickerModel: ObservableObject {
     var onClose: (() -> Void)?
     var onDismiss: (() -> Void)?
     var onFocusSearch: (() -> Void)?
+    /// Puts the caret in the new-worktree Branch field.
+    var onFocusBranch: (() -> Void)?
     var onAdvanceFormFocus: ((Bool) -> Void)?
     private var queryTask: Task<Void, Never>?
     private var previewTask: Task<Void, Never>?
@@ -256,6 +277,7 @@ final class PickerModel: ObservableObject {
         let page: Page
         let repo: String?
         let query: String
+        var host: String = ""
     }
     private struct CachedList {
         let result: APIResult
@@ -265,11 +287,13 @@ final class PickerModel: ObservableObject {
         var target: String
     }
     private var cache: [CacheKey: CachedList] = [:]
+    // Pane titles change constantly (agents retitle their tabs), so they are
+    // not part of the key: restored values are display-only until the fresh
+    // form request answers.
     private struct FormContext: Hashable {
+        let host: String?
         let session: String
         let block: String
-        let client: String
-        let title: String
         let repo: String?
     }
     private var formMetadata: [FormContext: APIResult] = [:]
@@ -316,6 +340,33 @@ final class PickerModel: ObservableObject {
         }
     }
 
+    struct ListHeader: Equatable {
+        let title: String
+        let symbol: String
+    }
+
+    /// Section headers for the unfiltered launcher, keyed by the row they sit
+    /// above: one over the recent sessions and one over each machine's
+    /// folders. The backend orders and caps the rows; pinned rows lead the
+    /// list and stay unheaded.
+    var listHeaders: [String: ListHeader] {
+        guard view == .sessions, page == .directories, query.isEmpty else { return [:] }
+        var headers: [String: ListHeader] = [:]
+        if let first = items.first(where: { $0.kind == "session" && $0.isPinned != true }) {
+            headers[first.id] = ListHeader(title: "Recent sessions", symbol: "clock")
+        }
+        var previous: String?
+        for item in items where item.kind == "dir" && item.isPinned != true {
+            let host = item.host ?? ""
+            guard host != previous else { continue }
+            previous = host
+            let name = host.isEmpty ? "This Mac" : host
+            let title = item.isLocal == true && !host.isEmpty ? "\(name) · This Mac" : name
+            headers[item.id] = ListHeader(title: title, symbol: "desktopcomputer")
+        }
+        return headers
+    }
+
     func numberedPosition(of item: PickerItem) -> Int {
         (items.firstIndex { $0.id == item.id } ?? -1) + 1
     }
@@ -339,6 +390,13 @@ final class PickerModel: ObservableObject {
     func setPresented(_ visible: Bool) {
         guard visible != presented, !closed else { return }
         presented = visible
+        if visible && !isForm && !shortcutsPresented && sessionDeletion == nil && renameCandidate == nil {
+            // The panel is resident: its search field only took focus on first
+            // appearance. Every open puts the caret back in the search box.
+            DispatchQueue.main.async { [weak self] in self?.onFocusSearch?() }
+        }
+        // A resident create form reopens with the caret in Branch.
+        if visible, page == .create, createdPath == nil { onFocusBranch?() }
         if !visible {
             // Rex can acknowledge a result while this resident picker is hidden.
             // Keep rows for instant reopen, but revalidate their unread flags.
@@ -426,7 +484,7 @@ final class PickerModel: ObservableObject {
                     else if key.page == .worktrees {
                         method = "worktrees.list"
                         if let repo = key.repo { params["repo"] = .text(repo) }
-                    } else { method = "sessions" }
+                    } else { method = "sessions"; params["host"] = .text(key.host) }
                     let result = try await self.request(method, params: params)
                     try Task.checkCancellation()
                     guard self.presented, epoch == self.eventEpoch,
@@ -454,7 +512,8 @@ final class PickerModel: ObservableObject {
 
     private var cacheKey: CacheKey {
         if view == .agents || page == .directories {
-            return CacheKey(view: view, page: .directories, repo: nil, query: query)
+            return CacheKey(view: view, page: .directories, repo: nil, query: query,
+                            host: view == .sessions ? hostFilter : "")
         }
         // Worktree pages keep their repository-scoped cache.
         return CacheKey(view: view, page: page, repo: repo, query: query)
@@ -566,7 +625,7 @@ final class PickerModel: ObservableObject {
             switch page {
             case .directories: return "Sessions"
             case .worktrees: return "Worktrees"
-            case .create: return "Create worktree"
+            case .create: return remoteHost.map { "Create worktree on \($0)" } ?? "Create worktree"
             case .pr: return "Checkout pull request"
             }
         }
@@ -593,8 +652,9 @@ final class PickerModel: ObservableObject {
         guard contextReady, !closed else { return nil }
         if let themeTask { return themeTask }
         let task = Task { [weak self] in
-            // Never let theme discovery occupy the pipe before the initial list.
-            await listTask?.value
+            // Never let theme discovery occupy the pipe before the initial list,
+            // including the refresh an open schedules just before this call.
+            await (listTask ?? self?.queryTask)?.value
             guard !Task.isCancelled else { return }
             let result = try? await self?.backend.request("theme", params: [:])
             guard let self else { return }
@@ -666,7 +726,7 @@ final class PickerModel: ObservableObject {
         let previousTarget = target
         let sameContext = self.options.session == options.session && self.options.block == options.block
             && self.options.client == options.client && self.options.title == options.title
-            && self.options.demo == options.demo
+            && self.options.host == options.host && self.options.demo == options.demo
         let launcher = CacheKey(view: .sessions, page: .directories, repo: nil, query: "")
         let cachedLauncher = cache[launcher]
         let warmLauncher = (options.mode == "dirs" || options.mode == "sessions")
@@ -682,6 +742,7 @@ final class PickerModel: ObservableObject {
             // Every reopen clears filters and selects the current session.
             viewQueries.removeAll()
             query = ""
+            hostFilter = ""
             selectedID = nil
             scrollID = nil
             // Discard manual selection before replaying the preferred default.
@@ -747,11 +808,11 @@ final class PickerModel: ObservableObject {
             if sameContext { targets = previousTargets; target = previousTarget }
             agentDefaultsApplied = false
             agentCatalogWarning = nil
-            createdLaunch = nil
             restoreFormMetadata()
         }
         createParent = .worktrees
         query = ""
+        hostFilter = ""
         splitMode = false
         error = nil
         notice = nil
@@ -791,7 +852,7 @@ final class PickerModel: ObservableObject {
             guard context == reconfigureGeneration, !closed else { return }
             _ = try await backend.request("context", params: [
                 "session": .text(options.session), "block": .text(options.block),
-                "client": .text(options.client), "title": .text(options.title),
+                "client": .text(options.client), "title": .text(options.title), "host": .text(options.host ?? ""),
             ])
             try Task.checkCancellation()
             guard context == reconfigureGeneration, !closed else { return }
@@ -876,7 +937,7 @@ final class PickerModel: ObservableObject {
             defer { if token == self.generation { self.refreshing = false } }
             let result: APIResult
             do {
-                result = try await self.request("sessions", params: ["query": .text(key.query)])
+                result = try await self.request("sessions", params: ["query": .text(key.query), "host": .text(key.host)])
             } catch {
                 guard key == self.cacheKey, token == self.generation else { throw error }
                 // The mutation is durable even if its subsequent list read fails.
@@ -949,7 +1010,7 @@ final class PickerModel: ObservableObject {
         queryTask?.cancel(); previewTask?.cancel(); operationTask?.cancel(); themeTask?.cancel()
         deletionPreviewTask?.cancel()
         prGeneration += 1; prTask?.cancel()
-        onAdvanceFormFocus = nil; onFocusSearch = nil
+        onAdvanceFormFocus = nil; onFocusSearch = nil; onFocusBranch = nil
         backend.close()
         onClose?()
     }
@@ -1045,8 +1106,10 @@ final class PickerModel: ObservableObject {
                 } else if currentPage == .worktrees || currentPage == .create {
                     method = currentPage == .create ? "worktrees.form" : "worktrees.list"
                     if let currentRepo { params["repo"] = .text(currentRepo) }
+                    if currentPage == .create, let host = self.remoteHost { params["host"] = .text(host) }
                 } else {
                     method = "sessions"
+                    params["host"] = .text(key.host)
                 }
                 let result = try await self.request(method, params: params)
                 guard !Task.isCancelled, token == self.generation, !self.closed else { return }
@@ -1100,6 +1163,11 @@ final class PickerModel: ObservableObject {
                 if currentPage == .create { self.schedulePreview(immediate: true) }
             } catch {
                 guard !Task.isCancelled, token == self.generation, !self.closed else { return }
+                if currentPage == .create {
+                    // A cached repo may belong to the pane's previous directory.
+                    self.repo = nil
+                    self.schedulePreview()
+                }
                 self.loading = false
                 self.refreshing = false
                 // A refresh failure must not discard a usable cached list.
@@ -1126,7 +1194,7 @@ final class PickerModel: ObservableObject {
         query = ""
         changingContext = false
         scheduleQuery(immediate: true)
-        if newPage != .create { onFocusSearch?() }
+        if newPage == .create { onFocusBranch?() } else { onFocusSearch?() }
     }
 
     func move(_ delta: Int) {
@@ -1136,6 +1204,27 @@ final class PickerModel: ObservableObject {
         selectedID = items[min(max(index + delta, 0), items.count - 1)].id
         // The view reveals selection with minimal scrolling. scrollID tracks
         // the viewport, not the keyboard selection.
+    }
+
+    /// Filter choices: every machine, then each reachable host in backend order.
+    var hostFilterChoices: [String] {
+        [""] + sessionHosts.filter(\.reachable).map(\.label)
+    }
+
+    var showsHostFilter: Bool {
+        view == .sessions && page == .directories && sessionHosts.count > 1
+    }
+
+    func cycleHostFilter(backward: Bool) {
+        guard contextReady, showsHostFilter, !busy, renameCandidate == nil, !hasSessionAction else { return }
+        let choices = hostFilterChoices
+        let index = choices.firstIndex(of: hostFilter) ?? 0
+        hostFilter = choices[(index + (backward ? choices.count - 1 : 1)) % choices.count]
+    }
+
+    func hostFilterLabel(_ host: String) -> String {
+        if host.isEmpty { return "All machines" }
+        return sessionHosts.first { $0.label == host }?.local == true ? "\(host) (this Mac)" : host
     }
 
     func cycleTarget(backward: Bool) {
@@ -1149,7 +1238,7 @@ final class PickerModel: ObservableObject {
 
     func searchBaseBranches(_ query: String) async throws -> [String] {
         guard contextReady, !closed, let repo else { throw APIError.message("Choose a repository first.") }
-        let result = try await request("worktrees.branches", params: ["repo": .text(repo), "query": .text(query)])
+        let result = try await request("worktrees.branches", params: withRemoteHost(["repo": .text(repo), "query": .text(query)]))
         let matches = result.branches ?? []
         if query.isEmpty { branches = matches }
         return matches
@@ -1252,6 +1341,7 @@ final class PickerModel: ObservableObject {
         resetBranchDefault()
         applyBranchDefault()
         schedulePreview(immediate: true)
+        onFocusBranch?()
     }
 
     /// Forget only the recovery UI, never remove the created worktree.
@@ -1304,7 +1394,7 @@ final class PickerModel: ObservableObject {
     func split(_ direction: String) {
         guard view == .sessions, splitMode, canOpen, let selected, selected.kind != "session" else { return }
         splitMode = false
-        dispatch(path: selected.path, target: direction)
+        dispatch(path: selected.path, target: direction, host: selected.isLocal == false ? selected.host : nil)
     }
 
     func toggleSplit() {
@@ -1329,18 +1419,17 @@ final class PickerModel: ObservableObject {
         branchDefaultApplied = false
     }
 
-    private func applyBranchDefault() {
-        guard !branchWasEdited, !branchDefaultApplied, branch.isEmpty,
-              let suggestedBranch, !suggestedBranch.isEmpty else { return }
-        branchDefaultApplied = true
+    private func applyBranchDefault(provisional: Bool = false) {
+        guard !branchWasEdited, !branchDefaultApplied else { return }
+        let suggestion = suggestedBranch ?? ""
+        branchDefaultApplied = !provisional && !suggestion.isEmpty
         settingBranchDefault = true
-        branch = suggestedBranch
+        branch = suggestion
         settingBranchDefault = false
     }
 
     private func formContext(repo: String?) -> FormContext {
-        FormContext(session: options.session, block: options.block, client: options.client,
-                    title: options.title, repo: repo)
+        FormContext(host: options.host, session: options.session, block: options.block, repo: repo)
     }
 
     private func rememberFormMetadata(_ result: APIResult, requestedRepo: String?) {
@@ -1363,19 +1452,22 @@ final class PickerModel: ObservableObject {
         destinationRoot = cached.destinationRoot
         targets = cached.targets ?? targets
         if !targets.contains(target) { target = cached.target ?? targets.first ?? "" }
-        applyAgentDefaults(cached)
-        applyBranchDefault()
+        applyAgentDefaults(cached, provisional: true)
+        applyBranchDefault(provisional: true)
         // Never restore validation: Create still requires a fresh preview.
     }
 
     // Config defaults apply once per form open; later refreshes never clobber
     // an in-progress selection.
-    private func applyAgentDefaults(_ result: APIResult) {
+    private func applyAgentDefaults(_ result: APIResult, provisional: Bool = false) {
         if let choices = result.agents, !choices.isEmpty {
             var seen = Set<String>()
             agentChoices = choices.map { $0.lowercased() }.filter { $0 != "none" && seen.insert($0).inserted }
         }
-        guard !agentDefaultsApplied else { return }
+        guard !agentDefaultsApplied else {
+            if !provisional { ensureAgentCatalog(for: agent) }
+            return
+        }
         let configured = result.agent.flatMap { $0.isEmpty ? nil : $0.lowercased() } ?? "none"
         agent = configured
         agentModel = result.agentModel ?? ""
@@ -1384,9 +1476,9 @@ final class PickerModel: ObservableObject {
         agentReasoning = result.agentReasoning ?? ""
         if configured != "none" {
             if let models = agentCatalogs[configured] { applyCatalogDefaults(models) }
-            else { ensureAgentCatalog(for: configured) }
+            else if !provisional { ensureAgentCatalog(for: configured) }
         }
-        agentDefaultsApplied = true
+        agentDefaultsApplied = !provisional
     }
 
     /// Config may store "provider/id"; split once so flags stay separate.
@@ -1443,6 +1535,7 @@ final class PickerModel: ObservableObject {
         case "none": return "No agent"
         case "pi": return "Pi"
         case "codex": return "Codex"
+        case "claude": return "Claude"
         default: return name.isEmpty ? "No agent" : name.capitalized
         }
     }
@@ -1484,6 +1577,7 @@ final class PickerModel: ObservableObject {
 
     func selectAgent(_ choice: String) {
         guard page == .create, createdPath == nil, choice == "none" || agentChoices.contains(choice) || choice == agent else { return }
+        agentDefaultsApplied = true
         guard choice != agent else { return }
         agent = choice
         agentProvider = ""
@@ -1494,6 +1588,7 @@ final class PickerModel: ObservableObject {
     }
 
     func selectAgentModel(_ model: AgentModelPayload) {
+        agentDefaultsApplied = true
         agent = agent == "none" ? "pi" : agent
         agentModel = model.id
         agentProvider = model.provider ?? ""
@@ -1501,6 +1596,7 @@ final class PickerModel: ObservableObject {
     }
 
     func selectAgentReasoning(_ level: String) {
+        agentDefaultsApplied = true
         agentReasoning = level
     }
 
@@ -1515,13 +1611,14 @@ final class PickerModel: ObservableObject {
                 "agent": .text(agent), "agent_provider": .text(provider),
                 "agent_model": .text(stored), "agent_reasoning": .text(reasoning),
             ])
+            self.formMetadata.removeAll()
             self.notice = "Saved agent defaults"
         }
     }
 
     /// Discovery is cached by the backend; requests dedupe per agent.
     private func ensureAgentCatalog(for agent: String) {
-        guard page == .create else { return }
+        guard page == .create, contextReady, !closed, !busy else { return }
         guard agent != "none", !agent.isEmpty else {
             agentCatalogWarning = nil
             return
@@ -1583,7 +1680,7 @@ final class PickerModel: ObservableObject {
             do {
                 if !immediate { try await Task.sleep(for: .milliseconds(180)) }
                 try Task.checkCancellation()
-                let result = try await self.request("worktrees.preview", params: ["repo": .text(repo), "branch": .text(branch), "base": .text(base)])
+                let result = try await self.request("worktrees.preview", params: self.withRemoteHost(["repo": .text(repo), "branch": .text(branch), "base": .text(base)]))
                 guard !Task.isCancelled, token == self.previewGeneration, self.page == .create, !self.closed else { return }
                 self.destination = result.path
                 self.validationError = result.validationError.flatMap { $0.isEmpty ? nil : $0 }
@@ -1601,7 +1698,7 @@ final class PickerModel: ObservableObject {
         guard !basePickerPresented else { return }
         if createdPath != nil { openCreated(); return }
         guard canCreate, let repo else { return }
-        var params: [String: APIValue] = ["repo": .text(repo), "branch": .text(branch), "base": .text(base)]
+        var params = withRemoteHost(["repo": .text(repo), "branch": .text(branch), "base": .text(base)])
         if agent != "none" {
             params["agent"] = .text(agent)
             params["agent_provider"] = .text(agentProvider)
@@ -1609,6 +1706,7 @@ final class PickerModel: ObservableObject {
             params["agent_reasoning"] = .text(agentReasoning)
         }
         let target = target
+        let launch: AgentSelection? = agent == "none" ? nil : (agent, agentProvider, agentModel, agentReasoning)
         perform {
             let result = try await self.request("worktrees.create", params: params)
             guard let path = result.path, !path.isEmpty else { throw APIError.message("Backend returned no worktree path.") }
@@ -1616,10 +1714,8 @@ final class PickerModel: ObservableObject {
             // Commit this state before opening. A failed dispatch must never
             // turn the retry button into a second create request.
             self.createdPath = path
-            if self.agent != "none" {
-                self.createdLaunch = (self.agent, self.agentProvider, self.agentModel, self.agentReasoning)
-            }
-            do { try await self.openPath(path, target: target) }
+            self.createdLaunch = launch
+            do { try await self.openPath(path, target: target, host: self.remoteHost, created: true) }
             catch { throw APIError.message("Worktree created, but opening failed. \(error.localizedDescription)") }
         }
     }
@@ -2257,36 +2353,45 @@ final class PickerModel: ObservableObject {
     func openCreated() {
         guard contextReady else { return }
         guard !busy, !backendIsClosed, let path = createdPath, !target.isEmpty else { return }
-        dispatch(path: path, target: target)
+        perform { try await self.openPath(path, target: self.target, host: self.remoteHost, created: true) }
     }
 
-    private func dispatch(path: String, target: String) {
-        perform {
-            let result: APIResult
-            if let launch = self.createdLaunch {
-                result = try await self.request("dispatch", params: [
-                    "target": .text(target), "path": .text(path),
-                    "agent": .text(launch.agent), "agent_provider": .text(launch.provider),
-                    "agent_model": .text(launch.model), "agent_reasoning": .text(launch.reasoning),
-                ])
-            } else {
-                result = try await self.request("dispatch", params: ["target": .text(target), "path": .text(path)])
-            }
-            self.acceptLauncherMutation(result)
-            if let message = result.error, !message.isEmpty { throw APIError.message(message) }
-            if self.options.demo {
-                self.notice = "Demo only: opened \(PathDisplay.abbreviate(path, home: "/Users/demo")) → \(Self.targetLabel(target)). No Rex call."
-            } else {
-                self.createdPath = nil // Dispatch succeeded: no recovery remains to preserve.
-                self.finishNavigation()
-            }
+    private func dispatch(path: String, target: String, host: String? = nil) {
+        perform { try await self.openPath(path, target: target, host: host, created: false) }
+    }
+
+    var remoteHost: String? { options.mode == "wt-create" ? options.host : nil }
+
+    /// Form requests carry the remote host, so git and the open run on it.
+    private func withRemoteHost(_ params: [String: APIValue]) -> [String: APIValue] {
+        guard let host = remoteHost else { return params }
+        var params = params
+        params["host"] = .text(host)
+        return params
+    }
+
+    private func openPath(_ path: String, target: String, host: String?, created: Bool) async throws {
+        var params: [String: APIValue] = ["path": .text(path), "target": .text(target)]
+        if let host { params["host"] = .text(host) }
+        if created, let destination = createdDestination {
+            params["resume_target"] = .text(destination.target)
+            params["resume_session"] = .text(destination.session)
+            if let window = destination.window { params["resume_window"] = .text(window) }
+            if let block = destination.block { params["resume_block"] = .text(block) }
+        } else if created, let launch = createdLaunch {
+            params["agent"] = .text(launch.agent)
+            params["agent_provider"] = .text(launch.provider)
+            params["agent_model"] = .text(launch.model)
+            params["agent_reasoning"] = .text(launch.reasoning)
         }
-    }
-
-    private func openPath(_ path: String, target: String) async throws {
-        let result = try await request("dispatch", params: ["target": .text(target), "path": .text(path)])
+        let result = try await request("dispatch", params: params)
         acceptLauncherMutation(result)
-        if let message = result.error, !message.isEmpty { throw APIError.message(message) }
+        if let message = result.error, !message.isEmpty {
+            if created, host != nil, let session = result.sessionID, !session.isEmpty {
+                createdDestination = (target, session, result.windowID, result.blockID)
+            }
+            throw APIError.message(message)
+        }
         if options.demo {
             notice = "Demo only: opened \(PathDisplay.abbreviate(path, home: "/Users/demo")) → \(Self.targetLabel(target)). No Rex call."
         } else {
@@ -2397,7 +2502,7 @@ final class PickerModel: ObservableObject {
         targets = saved.targets; target = saved.target
         loading = false; error = nil; pullRequest = nil; prReturn = nil
         changingContext = false
-        if page == .create { scheduleQuery(immediate: true) }
+        if page == .create { scheduleQuery(immediate: true); onFocusBranch?() }
         else { onFocusSearch?() }
     }
 

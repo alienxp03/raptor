@@ -16,6 +16,7 @@ macos_only
 need install
 need shasum
 [[ -f $SCRIPT_ROOT/init.lua ]] || fail 'Missing root init.lua'
+[[ -f $SCRIPT_ROOT/raptor-worktrees.sh ]] || fail 'Missing root raptor-worktrees.sh'
 [[ -f ${DIST_DIR:-"$SCRIPT_ROOT/dist"}/raptor ]] || fail "Missing ${DIST_DIR:-$SCRIPT_ROOT/dist}/raptor binary (run make build first)."
 PREFIX=${PREFIX:-"$HOME/.local"}
 REX_PLUGIN_DIR=${REX_PLUGIN_DIR:-"$HOME/.config/rex/raptor"}
@@ -39,27 +40,46 @@ install -m 0755 "${DIST_DIR:-$SCRIPT_ROOT/dist}/raptor" "$PREFIX_BIN/raptor"
 # The backend child resolves its sibling binary through symlinks; keep the
 # real file installed so PATH shims and symlinked prefixes both work.
 
-mkdir -p "$REX_PLUGIN_DIR"
-marker="$REX_PLUGIN_DIR/.raptor-installed-sha256"
-write_plugin() {
-  install -m 0644 "$SCRIPT_ROOT/init.lua" "$REX_PLUGIN_DIR/init.lua"
-  shasum -a 256 "$REX_PLUGIN_DIR/init.lua" | awk '{print $1}' > "$marker"
+install_plugin_file() {
+  local mode=$2 marker="$REX_PLUGIN_DIR/$3" src="$SCRIPT_ROOT/$1" dest="$REX_PLUGIN_DIR/$1"
+  local expected actual
+  if [[ -L $dest || -L $marker || ( -e $marker && ! -f $marker ) ]]; then
+    printf 'Kept user-managed plugin file: %s\n' "$dest"
+    return
+  fi
+  if [[ $src -ef $dest ]]; then
+    printf 'Using plugin directly from checkout: %s\n' "$dest"
+    return
+  fi
+  if [[ -e $dest ]]; then
+    if [[ ! -f $dest ]]; then
+      printf 'Kept user-managed plugin file: %s\n' "$dest"
+      return
+    fi
+    expected=''
+    if [[ -f $marker ]]; then
+      IFS= read -r expected < "$marker" || true
+    elif [[ -n ${4:-} ]]; then
+      # The first bundled helper shipped before it had its own marker.
+      expected=$4
+    fi
+    actual=$(shasum -a 256 "$dest" | awk '{print $1}')
+    if [[ $actual != "$expected" ]]; then
+      printf 'Kept customized plugin file: %s\n' "$dest"
+      return
+    fi
+  fi
+  install -m "$mode" "$src" "$dest"
+  shasum -a 256 "$dest" | awk '{print $1}' > "$marker"
+  printf 'Installed plugin file: %s\n' "$dest"
 }
 if [[ -L $REX_PLUGIN_DIR ]]; then
   printf 'Kept plugin symlink: %s\n' "$REX_PLUGIN_DIR"
-elif [[ -f $REX_PLUGIN_DIR/init.lua && ! -L $REX_PLUGIN_DIR/init.lua && -f $marker && ! -L $marker ]]; then
-  expected=''
-  IFS= read -r expected < "$marker" || true
-  actual=$(shasum -a 256 "$REX_PLUGIN_DIR/init.lua" | awk '{print $1}')
-  if [[ $actual == "$expected" ]]; then
-    write_plugin
-    printf 'Updated installer-owned plugin: %s\n' "$REX_PLUGIN_DIR/init.lua"
-  else
-    printf 'Kept customized plugin: %s\n' "$REX_PLUGIN_DIR/init.lua"
-  fi
 else
-  write_plugin
-  printf 'Installed plugin: %s\n' "$REX_PLUGIN_DIR/init.lua"
+  mkdir -p "$REX_PLUGIN_DIR"
+  install_plugin_file init.lua 0644 .raptor-installed-sha256
+  install_plugin_file raptor-worktrees.sh 0755 .raptor-worktrees-installed-sha256 \
+    3f26d29551d973762bc4e19d10ca56bc9f40dd5f7ba5159b9ee9aa0c39eb46ad
 fi
 printf 'Installed host/CLI: %s\n' "$PREFIX_BIN/raptor"
 printf '%s\n' 'Rex configuration unchanged. Run raptor init, then rex config reload.'

@@ -9,7 +9,7 @@ final class SessionsTests: APITestCase {
         env.set("XDG_CACHE_HOME", makeTempDir())
         let dir = makeTempDir()
         env.set("PATH", dir + ":" + (env.get("PATH") ?? ""))
-        let ssh = "#!/bin/sh\ncase \"$*\" in\n  *'zoxide query -l'*) printf '%s\\n' /home/azuan/workspace/hnhiring ;;\nesac\n"
+        let ssh = "#!/bin/sh\ncase \"$*\" in\n  *'query -l'*) printf '%s\\n' /home/azuan/workspace/hnhiring ;;\nesac\n"
         try put(dir + "/ssh", ssh)
         let script = #"""
         #!/bin/sh
@@ -27,7 +27,7 @@ final class SessionsTests: APITestCase {
         let h = Handler(ctx: Ctx(session: "a"), cfg: .default())
         let table: [(query: String, kinds: [String], ids: [String])] = [
             ("", ["session", "session", "session", "dir", "dir", "dir"],
-                ["a", "b", "r1", "/Users/azuan/Workspace/Projects", "/Users/azuan/.dotfiles", "/home/azuan/workspace/hnhiring"]),
+                ["a", "b", "r1", "/Users/azuan/Workspace/Projects", "/Users/azuan/.dotfiles", Catalog.directoryID(host: "hades", path: "/home/azuan/workspace/hnhiring", local: false)]),
             ("project", ["session", "dir"], ["a", "/Users/azuan/Workspace/Projects"]),
             ("wispy", ["session"], ["r1"]),
             ("zzzz", [], []),
@@ -150,12 +150,19 @@ final class SessionsTests: APITestCase {
         env.set("REX_TEST_LOG", log)
         let script = #"""
         #!/bin/sh
+        if [ "$1 $4 $5" = "--autostart=false do -e" ]; then
+          echo 'remote channel unavailable' >> "$REX_TEST_LOG"
+          exit 1
+        fi
         printf '%s\n' "$*" >> "$REX_TEST_LOG"
         case "$*" in
           'api call client.list {"kinds":["app"]}')
             echo '{"clients":[{"client_id":"client:local","info":{"kind":"app","label":"azuanz"}}]}' ;;
           '-S hades api call client.list {"kinds":["app"]}')
+            if [ "$REX_TEST_REMOTE_SELECT" = "no-app" ]; then echo '{"clients":[]}'; exit 0; fi
             echo '{"clients":[{"client_id":"client:remote-cli","info":{"kind":"cli","label":"other"}},{"client_id":"client:remote-app","info":{"kind":"app","label":"azuanz"}}]}' ;;
+          '-S hades -C client:remote-app do session.select session_id=r1')
+            if [ "$REX_TEST_REMOTE_SELECT" = "refused" ]; then echo 'selection refused' >&2; exit 1; fi ;;
         esac
         """#
         try put(dir + "/rex", script)
@@ -167,14 +174,22 @@ final class SessionsTests: APITestCase {
         }
         let got = try readFile(log)
         let want = "api call client.list {\"kinds\":[\"app\"]}\n"
+            + "remote channel unavailable\n"
             + "-S hades api call client.list {\"kinds\":[\"app\"]}\n"
             + "-S hades -C client:remote-app do session.select session_id=r1\n"
         if got != want {
             XCTFail("calls = \(got), want \(want)")
         }
+
+        for failure in ["no-app", "refused"] {
+            env.set("REX_TEST_REMOTE_SELECT", failure)
+            let (_, error) = h.call("sessions.jump", params)
+            XCTAssertNotNil(error, "remote jump must report \(failure)")
+            XCTAssertFalse(try readFile(log).contains("session.focus_window"))
+        }
     }
 
-    func testSessionsCreateReusesLabelAndSelects() throws {
+    func testSessionsCreateReusesVerifiedDirectoryAndSelects() throws {
         env.set("XDG_CACHE_HOME", makeTempDir())
         let dir = makeTempDir()
         let log = dir + "/calls"
@@ -185,6 +200,8 @@ final class SessionsTests: APITestCase {
         printf '%s\n' "$*" >> "$REX_TEST_LOG"
         case "$*" in
           'ls --json') echo '{"sessions":[{"session_id":"existing","label":"raptor"}]}' ;;
+          'api call -s existing session.view '*) echo '{"active_window_id":"w","windows":[{"window_id":"w","focused_block_id":"b"}]}' ;;
+          'do -s existing -b b '*) echo '/Users/x/Workspace/raptor' ;;
         esac
         """#
         try put(dir + "/rex", script)
@@ -201,10 +218,9 @@ final class SessionsTests: APITestCase {
             XCTFail("result = \(payload)")
         }
         let got = try readFile(log)
-        let want = "ls --json\n-C client do session.select session_id=existing\n"
-        if got != want {
-            XCTFail("calls = \(got), want \(want)")
-        }
+        XCTAssertTrue(got.contains("api call -s existing session.view"))
+        XCTAssertTrue(got.hasSuffix("-C client do session.select session_id=existing\n"))
+        XCTAssertFalse(got.contains("new --json"))
     }
 
     func testSessionsCreateCanDeferSelectionToLuaAction() throws {
@@ -218,14 +234,24 @@ final class SessionsTests: APITestCase {
         printf '%s\n' "$*" >> "$REX_TEST_LOG"
         case "$*" in
           'ls --json') echo '{"sessions":[{"session_id":"existing","label":"raptor"}]}' ;;
+          'api call -s existing session.view '*) echo '{"active_window_id":"w","windows":[{"window_id":"w","focused_block_id":"b"}]}' ;;
+          'do -s existing -b b '*) echo '/projects/raptor' ;;
           *) exit 1 ;;
         esac
         """#)
         let h = Handler(ctx: Ctx(client: "client"), cfg: .default())
         let (result, error) = h.call("sessions.create", "{\"host\":\"\",\"dir\":\"/projects/raptor\",\"defer_select\":true}")
         XCTAssertNil(error)
-        XCTAssertEqual(try jsonDict(result?.encode() ?? "{}")["session_id"] as? String, "existing")
-        XCTAssertEqual(try readFile(log), "ls --json\n")
+        let reply = try jsonDict(result?.encode() ?? "{}")
+        XCTAssertEqual(reply["session_id"] as? String, "existing")
+        XCTAssertEqual(reply["existing"] as? Bool, true)
+        // Reused only after its pane's directory is verified; the Lua action
+        // selects it once it returns, so the backend must not.
+        let got = try readFile(log)
+        XCTAssertTrue(got.hasPrefix("ls --json\napi call -s existing session.view "), got)
+        XCTAssertTrue(got.contains("do -s existing -b b "), got)
+        XCTAssertFalse(got.contains("session.select"), "selection was not deferred: \(got)")
+        XCTAssertFalse(got.contains("new --json"), got)
     }
 
     func testResolveTypedDirectoryValidatesAndExpandsPath() throws {
@@ -254,32 +280,50 @@ final class SessionsTests: APITestCase {
         env.set("REX_TEST_LOG", log)
         let script = #"""
         #!/bin/sh
+        if [ "$1 $4 $5" = "--autostart=false do -e" ]; then
+          echo 'remote channel unavailable' >> "$REX_TEST_LOG"
+          exit 1
+        fi
         printf '%s\n' "$*" >> "$REX_TEST_LOG"
         case "$*" in
-          '-S hades --timeout 3s ls --json') echo '{"sessions":[]}' ;;
+          '-S hades --timeout 5s ls --json') echo '{"sessions":[]}' ;;
           '-S hades new --json -c /home/azuan/workspace/hnhiring hnhiring')
             echo '{"session_id":"remote-1"}' ;;
           '-S hades api call client.list {"kinds":["app"]}')
             echo '{"clients":[{"client_id":"client:remote-app","info":{"kind":"app","label":"azuanz"}}]}' ;;
           'api call client.list {"kinds":["app"]}')
-            echo '{"clients":[{"client_id":"client:local","info":{"kind":"app","label":"azuanz"}}]}' ;;
+            echo '{"clients":[{"client_id":"client:create-local","info":{"kind":"app","label":"azuanz"}}]}' ;;
         esac
         """#
         try put(dir + "/rex", script)
-        let h = Handler(ctx: Ctx(client: "client:local"), cfg: .default())
+        let h = Handler(ctx: Ctx(client: "client:create-local"), cfg: .default())
         let params = "{\"host\":\"hades\",\"dir\":\"/home/azuan/workspace/hnhiring\"}"
         let (_, error) = h.call("sessions.create", params)
         if let error {
             XCTFail("\(error)")
         }
         let got = try readFile(log)
-        let want = "-S hades ls --json\n"
+        let want = "-S hades --timeout 5s ls --json\n"
             + "-S hades new --json -c /home/azuan/workspace/hnhiring hnhiring\n"
             + "api call client.list {\"kinds\":[\"app\"]}\n"
+            + "remote channel unavailable\n"
             + "-S hades api call client.list {\"kinds\":[\"app\"]}\n"
             + "-S hades -C client:remote-app do session.select session_id=remote-1\n"
         if got != want {
             XCTFail("calls = \(got), want \(want)")
+        }
+    }
+
+    func testCloseProtectsOriginAcrossHostLabels() throws {
+        let dir = makeTempDir()
+        env.set("PATH", dir + ":" + (env.get("PATH") ?? ""))
+        try put(dir + "/rex", "#!/bin/sh\nexit 1\n")
+        let handler = Handler(ctx: Ctx(session: "session:origin"), cfg: .default())
+        for host in ["", "This Mac", Rex.apiLocalHostname(), "remote-fixture"] {
+            let (_, error) = handler.callJSON("sessions.close", .object([
+                "kind": .string("session"), "session_id": .string("session:origin"), "host": .string(host),
+            ]))
+            XCTAssertTrue(String(describing: error).contains("refusing to close"))
         }
     }
 

@@ -86,6 +86,22 @@ final class LauncherUpdatesTests: APITestCase {
         }
     }
 
+    func testSessionScanSuppressesOlderHintsAfterCacheRoundTrip() throws {
+        env.set("XDG_CACHE_HOME", makeTempDir())
+        let now = Date()
+        Launcherupdate.record(Session(id: "closed", label: "closed", host: "This Mac", local: true, path: "/closed"))
+        Launcherupdate.record(Session(id: "offline", label: "offline", host: "devbox", path: "/offline"))
+        let fullScan = now.addingTimeInterval(-60)
+        let sessionScan = now.addingTimeInterval(1)
+        let entry = LauncherCacheEntry(scanStarted: fullScan, items: [], hosts: [
+            HostHeader(label: "This Mac", local: true, reachable: true),
+            HostHeader(label: "devbox", reachable: false),
+        ], sessionScanStarted: sessionScan)
+        let decoded = try XCTUnwrap(decodeLauncherCache(encodeLauncherCache(entry)))
+        XCTAssertEqual(decoded.scanStarted.timeIntervalSince(fullScan), 0, accuracy: 0.001)
+        XCTAssertEqual(overlayLauncher(decoded).items?.map(\.id), ["offline"])
+    }
+
     func testLatePreCreationScanKeepsCreatedRow() throws {
         let cache = makeTempDir()
         env.set("XDG_CACHE_HOME", cache)

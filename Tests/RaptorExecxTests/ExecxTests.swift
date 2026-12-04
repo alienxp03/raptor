@@ -28,6 +28,17 @@ final class ExecxTests: XCTestCase {
         XCTAssertTrue(e.message.contains("timed out"))
     }
 
+    func testDeadlineIncludesPipeEOFAndTermResistantChildren() {
+        for command in ["sleep 5 & exit 0", "trap '' TERM; sleep 5"] {
+            let start = ProcessInfo.processInfo.systemUptime
+            XCTAssertThrowsError(try Execx.run(timeout: 0.15, name: "/bin/sh", args: ["-c", "echo ready; " + command])) {
+                XCTAssertEqual(($0 as? ExecxError)?.result.stdout, "ready\n")
+                XCTAssertEqual(($0 as? ExecxError)?.result.stderr, "timed out")
+            }
+            XCTAssertLessThan(ProcessInfo.processInfo.systemUptime - start, 2)
+        }
+    }
+
     func testLookupResolvesPath() throws {
         XCTAssertNotNil(Execx.lookup(name: "sh"))
         XCTAssertNil(Execx.lookup(name: "definitely-not-a-real-command"))

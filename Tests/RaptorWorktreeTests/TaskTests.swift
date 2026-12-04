@@ -163,12 +163,8 @@ final class TaskTests: XCTestCase {
             try "keep me".write(toFile: dirty, atomically: true, encoding: .utf8)
             let cfg = RaptorConfig(worktreeRoot: try makeTempDir() + "/worktree root")
             let tree = try WorktreeKit.createTask(repo: repo, cfg: cfg)
-            let parts = tree.branch.components(separatedBy: "-")
-            XCTAssertEqual(parts.count, 2, "\(label): \(tree.branch)")
             let known = " " + taskWordList.split(whereSeparator: { $0.isWhitespace }).joined(separator: " ") + " "
-            for part in parts {
-                XCTAssertTrue(known.contains(" \(part) "), "\(label): branch \(tree.branch) not built from the word list")
-            }
+            XCTAssertTrue(known.contains(" \(tree.branch) "), "\(label): branch \(tree.branch) is not a single word from the list")
             let got = try WorktreeKit.gitOut(dir: tree.path, args: ["rev-parse", "HEAD"])
             XCTAssertEqual(got, head, "\(label): base")
             let current = try WorktreeKit.gitOut(dir: tree.path, args: ["branch", "--show-current"])
@@ -194,15 +190,16 @@ final class TaskTests: XCTestCase {
         XCTAssertTrue(FileManager.default.fileExists(atPath: occupied), "existing destination removed")
     }
 
-    func testTaskWordsAreUniqueSingleWordsAndShufflePreservesThem() throws {
+    func testTaskWordsAreUniqueOneVowelWordsAndShufflePreservesThem() throws {
         let words = taskWordList.split(whereSeparator: { $0.isWhitespace }).map(String.init)
-        XCTAssertGreaterThanOrEqual(words.count, 400, "word list too short: \(words.count)")
+        XCTAssertGreaterThanOrEqual(words.count, 100, "word list too short: \(words.count)")
         var seen = Set<String>()
         for word in words {
             XCTAssertFalse(seen.contains(word) || word.isEmpty, "duplicate/empty word: \(word)")
             for scalar in word.unicodeScalars {
                 XCTAssertTrue(scalar.value >= 97 && scalar.value <= 122, "not a lowercase single word: \(word)")
             }
+            XCTAssertEqual(word.filter { "aeiouy".contains($0) }.count, 1, "not exactly one vowel: \(word)")
             seen.insert(word)
         }
         let shuffled = WorktreeKit.shuffledTaskWords()
@@ -212,25 +209,6 @@ final class TaskTests: XCTestCase {
             XCTAssertTrue(remaining.remove(word) != nil, "unknown/repeated shuffled word: \(word)")
         }
         XCTAssertTrue(remaining.isEmpty, "shuffle lost words")
-    }
-
-    func testTaskNamesAreTwoWordPairsWithoutRepeats() throws {
-        let pairs = WorktreeKit.taskNamePairs(["amber", "birch", "cedar", "dune", "elm", "frost"])
-        let want = ["amber-dune", "birch-elm", "cedar-frost"]
-        XCTAssertEqual(pairs.count, want.count, "\(pairs)")
-        var seen = Set<String>()
-        for (i, pair) in pairs.enumerated() {
-            XCTAssertEqual(pair, want[i], "pair \(i)")
-            let parts = pair.components(separatedBy: "-")
-            XCTAssertEqual(parts.count, 2, "not two words: \(pair)")
-            for part in parts {
-                XCTAssertFalse(seen.contains(part), "word reused across pairs: \(part)")
-                seen.insert(part)
-            }
-        }
-        let shuffled = WorktreeKit.shuffledTaskWords()
-        let generated = WorktreeKit.taskNamePairs(shuffled)
-        XCTAssertEqual(generated.count, shuffled.count / 2, "pair count")
     }
 
     func testTaskCollisionsChooseAnotherWordWithoutSuffix() throws {

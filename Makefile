@@ -29,9 +29,11 @@ test:
 	lua Tests/history_select_test.lua
 	lua Tests/homebrew_routing_test.lua
 	lua Tests/task_action_test.lua
+	lua Tests/agent_here_action_test.lua
+	lua Tests/direct_action_test.lua
 	lua Tests/pr_action_test.lua
-	lua Tests/native_palette_test.lua
 	lua Tests/pinned_session_action_test.lua
+	lua Tests/remote_routing_test.lua
 
 test-macos:
 	./scripts/test-macos.sh

@@ -61,6 +61,8 @@ final class DispatchTests: XCTestCase {
                     #!/bin/sh
                     case "$*" in
                       'ls --json') echo '{"sessions":[{"session_id":"target-session","label":"project"}]}' ;;
+                      'api call -s target-session session.view '*) echo '{"active_window_id":"w","windows":[{"window_id":"w","focused_block_id":"b"}]}' ;;
+                      'do -s target-session -b b '*) echo '/tmp/project' ;;
                       'window new '*) echo '{"window_id":"new-window"}' ;;
                       'split '*) echo '{"block_ids":["new-pane","origin-pane"]}' ;;
                       'api call '*session.describe_block*) echo '{"block":{"window_id":"new-window"}}' ;;

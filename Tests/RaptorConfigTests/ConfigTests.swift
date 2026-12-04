@@ -148,6 +148,6 @@ final class ConfigTests: XCTestCase {
         var cfg = RaptorConfig(agents: ["pi", "none", "", "codex", "pi"])
         XCTAssertEqual(cfg.agentChoices(), ["pi", "codex"])
         cfg = RaptorConfig(agents: [])
-        XCTAssertEqual(cfg.agentChoices(), ["pi", "codex"])
+        XCTAssertEqual(cfg.agentChoices(), ["pi", "claude", "codex"])
     }
 }

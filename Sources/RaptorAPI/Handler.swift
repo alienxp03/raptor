@@ -17,13 +17,35 @@ public final class Handler {
 
     /// Bounds the concurrent per-host directory fetches.
     static let launcherDirWorkers = 4
+    /// Minimum age of the last full launcher scan before an open starts another.
+    static let launcherFullScanInterval: TimeInterval = 60
+    /// Recent sessions the unfiltered launcher shows (pinned ones are extra).
+    static let launcherRecentSessions = 5
+    /// Folders each machine shows in the unfiltered launcher.
+    static let launcherFoldersPerHost = 5
 
     static let activitySnapshotTTL: TimeInterval = 2
 
     // cacheMu protects the snapshot caches, refresh state, and context capture.
     let cacheMu = NSLock()
     var ctx: Ctx
-    let cfg: RaptorConfig
+    private let configLock = NSLock()
+    private var configuration: RaptorConfig
+    var cfg: RaptorConfig {
+        configLock.lock()
+        defer { configLock.unlock() }
+        return configuration
+    }
+
+    func saveAgentDefaults(agent: String, model: String, reasoning: String) throws {
+        configLock.lock()
+        defer { configLock.unlock() }
+        try RaptorConfig.saveAgent(agent: agent, model: model, reasoning: reasoning)
+        let name = agent.trimmingCharacters(in: .whitespaces)
+        configuration.agent = name.isEmpty ? RaptorConfig.default().agent : name
+        configuration.agentModel = model.trimmingCharacters(in: .whitespaces)
+        configuration.agentReasoning = reasoning.trimmingCharacters(in: .whitespaces)
+    }
 
     var activityAgents: [AgentEntry] = []
     var activityAt = Date()
@@ -31,6 +53,8 @@ public final class Handler {
     var generation: UInt64 = 0
     var launcherGeneration: UInt64 = 0
     var revalidating = false
+    /// A session-only re-list is in flight (see refreshSessionRows).
+    var sessionRowsRefreshing = false
     var launcher = LauncherCacheEntry()
     var launcherLoaded = false
     var activityLoaded = false
@@ -58,14 +82,14 @@ public final class Handler {
 
     public init(ctx: Ctx, cfg: RaptorConfig) {
         self.ctx = ctx
-        self.cfg = cfg
+        self.configuration = cfg
         ranks = Rex.loadSessionRecency()
     }
 
-    func ctxSnapshot() -> (session: String, block: String, client: String, title: String) {
+    func ctxSnapshot() -> Ctx {
         cacheMu.lock()
         defer { cacheMu.unlock() }
-        return (ctx.session, ctx.block, ctx.client, ctx.title)
+        return ctx
     }
 
     // MARK: - protocol loop
@@ -204,6 +228,20 @@ public final class Handler {
                                     }
                                     watch.pump = pump
                                     pump.start()
+                                    // Events only flow while the picker is shown, so
+                                    // sessions created or closed while it was hidden
+                                    // (on any host) are unknown. Re-list sessions on
+                                    // every open; cached rows answer at once and the
+                                    // re-list notifies the picker. Folder scans take
+                                    // seconds on remote hosts, so they rerun less often.
+                                    refreshSessionRows()
+                                    requestRefreshIfOlder(than: Handler.launcherFullScanInterval)
+                                    // Connect remote channels now, so a jump to a remote
+                                    // session does not pay the connection setup.
+                                    cacheMu.lock()
+                                    let remoteHosts = (launcher.hosts ?? []).filter { !$0.local }.map(\.label)
+                                    cacheMu.unlock()
+                                    RemoteChannel.warm(remoteHosts)
                                 }
                                 resResult = .empty
                             } catch {
