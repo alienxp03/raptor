@@ -3806,6 +3806,42 @@ struct NativeChecks {
             require(!model.canCreate && creates == 0)
 
             var changed = arguments
+            let retitled = try LaunchOptions(arguments: arguments + ["--title", "new pane title"])
+            await model.reconfigure(retitled)
+            try await pending("worktrees.form", backend)
+            require(model.branch == "fresh-otter", "Retitling a pane must preserve its warm display")
+            await backend.reply("worktrees.form", APIResult(targets: ["tab"], target: "tab", repo: "/two",
+                branches: ["develop", "fresh-otter"], baseBranch: "develop", suggestedBranch: "free-name",
+                agent: "codex", agentModel: "saved-model"))
+            try await pending("worktrees.preview", backend)
+            require(model.branch == "free-name" && model.agent == "codex" && model.agentModel == "saved-model",
+                    "Fresh defaults must replace provisional values when the user has not edited them")
+            await backend.reply("worktrees.preview", APIResult(path: "/trees/free-name"))
+            try await wait { model.canCreate }
+
+            await model.reconfigure(retitled)
+            try await pending("worktrees.form", backend)
+            model.selectAgent("none")
+            await backend.reply("worktrees.form", APIResult(targets: ["tab"], target: "tab", repo: "/two",
+                branches: ["develop"], baseBranch: "develop", suggestedBranch: "another-name", agent: "codex"))
+            try await pending("worktrees.preview", backend)
+            require(model.agent == "none", "A fresh default must preserve an explicit agent selection")
+            await backend.reply("worktrees.preview", APIResult(path: "/trees/another-name"))
+            try await wait { model.canCreate }
+
+            await model.reconfigure(retitled)
+            try await pending("worktrees.form", backend)
+            await backend.fail("worktrees.form")
+            try await wait { !model.loading }
+            let previews = await backend.count("worktrees.preview")
+            model.editBranch("after-directory-change")
+            try await Task.sleep(for: .milliseconds(220))
+            model.submitBranch()
+            let staleCreates = await backend.count("worktrees.create")
+            require(await backend.count("worktrees.preview") == previews && staleCreates == 0 &&
+                    model.repo == nil && !model.canCreate && model.error != nil,
+                    "A failed repo refresh must never preview or create in the previously displayed repository")
+
             changed[3] = "another-session"
             _ = model.prepareReconfigure(try LaunchOptions(arguments: changed))
             require(model.branch.isEmpty && model.base.isEmpty && model.targets.isEmpty,

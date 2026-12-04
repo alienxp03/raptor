@@ -160,7 +160,20 @@ case "api":
         }
     }
 case "task":
-    let (values, bools, _) = Flags.parse(sub, valueFlags: ["repo", "resume"], boolFlags: ["finish-in-session", "no-select"])
+    let (values, bools, _) = Flags.parse(sub, valueFlags: ["repo", "resume", "host", "dir"], boolFlags: ["finish-in-session", "no-select"])
+    if let host = values["host"], !host.isEmpty {
+        // A pane on another host: git over SSH and a session on that host.
+        do {
+            if bools.contains("finish-in-session") { fail("--finish-in-session requires a local task") }
+            let result = try RemoteTask.start(cfg: cfg, host: host, dir: values["dir"] ?? "",
+                                              context: ctx, resumePath: values["resume"] ?? "",
+                                              select: !bools.contains("no-select"))
+            out(String(decoding: try JSONEncoder().encode(result), as: UTF8.self))
+        } catch {
+            fail(String(describing: error))
+        }
+        exit(0)
+    }
     do {
         let result: TaskResult
         if bools.contains("finish-in-session") {

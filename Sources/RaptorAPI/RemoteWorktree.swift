@@ -1,14 +1,36 @@
 import Foundation
 import RaptorCatalog
+import RaptorConfig
 import RaptorExecx
 import RaptorPaths
 import RaptorRex
 import RaptorWorktree
 
-/// The New Worktree form for a repository on a remote Rex host. Git runs on
-/// that host over SSH (the route the launcher's remote folder scans use), so
-/// the remote needs only git: no Raptor or Worktrunk install. Destinations
-/// follow Worktrunk's default template, `<main>/../<repo>.<branch>`.
+/// Instant remote task outcome, printed by `raptor task --host`.
+public struct RemoteTaskResult: Encodable, Equatable {
+    public var host: String
+    public var path: String
+    public var branch: String
+    public var sessionID: String?
+    enum CodingKeys: String, CodingKey {
+        case host, path, branch
+        case sessionID = "session_id"
+    }
+}
+
+public enum RemoteTask {
+    /// Instant agent worktree in the repository at `dir` on `host`.
+    public static func start(cfg: RaptorConfig, host: String, dir: String, context: Ctx,
+                             resumePath: String, select: Bool) throws -> RemoteTaskResult {
+        guard !dir.isEmpty else { throw MessageError("remote task requires --dir") }
+        let candidates = cfg.instantAgentCandidates()
+        guard !candidates.isEmpty else { throw MessageError("no agent configured for instant worktrees") }
+        let app = select ? try Rex.requestingApp(on: host, context: context) : nil
+        return try RemoteWorktree.instant(host: host, dir: dir, candidates: candidates, app: app, resumePath: resumePath)
+    }
+}
+
+/// Remote worktrees use Git over SSH and Worktrunk's default destination template.
 enum RemoteWorktree {
     /// What one SSH round trip reports about the repository.
     struct Facts: Equatable {
@@ -35,6 +57,35 @@ enum RemoteWorktree {
     case $mode in
     add) exec git worktree add -b "$3" -- "$4" "$5" ;;
     remove) exec git worktree remove -- "$3" ;;
+    resume)
+      common=$(git rev-parse --path-format=absolute --git-common-dir) || exit 4
+      cd -P -- "$3" && [ "$PWD" = "$(git rev-parse --show-toplevel)" ] &&
+        [ "$common" = "$(git rev-parse --path-format=absolute --git-common-dir)" ] ||
+        { printf 'invalid retry worktree: %s\\n' "$3" >&2; exit 4; }
+      pwd -P; exit ;;
+    instant-add)
+      prefix=$3; shift 3
+      head=$(git rev-parse --verify "HEAD^{commit}") || exit 4
+      for name; do
+        dest=$prefix$name
+        if [ -e "$dest" ] || [ -L "$dest" ]; then continue; fi
+        if detail=$(LC_ALL=C git worktree add -b "$name" -- "$dest" "$head" 2>&1); then
+          printf 'created\\t%s\\n' "$name"; exit 0
+        fi
+        case $detail in
+          *"fatal: a branch named '$name' already exists"*|*"fatal: '$dest' already exists"*|*"cannot lock ref 'refs/heads/$name'"*"reference already exists"*) continue ;;
+        esac
+        printf '%s\\n' "$detail" >&2; exit 1
+      done
+      printf '%s\\n' 'no available task branch or destination' >&2; exit 1 ;;
+    agent)
+      shift 2
+      for a; do
+        if RAPTOR_AGENT_NAME="$a" "${SHELL:-/bin/sh}" -lc 'command -v -- "$RAPTOR_AGENT_NAME"' >/dev/null 2>&1; then
+          printf 'agent\\t%s\\n' "$a"; exit 0
+        fi
+      done
+      exit 5 ;;
     esac
     printf 'top\\t%s\\n' "$top"
     git worktree list --porcelain | while IFS= read -r line; do
@@ -79,12 +130,14 @@ enum RemoteWorktree {
 
     static func run(_ host: String, _ arguments: [String], timeout: TimeInterval = 15) throws -> String {
         let result = try runner(host, arguments, timeout)
-        guard result.code == 0 else {
-            var detail = result.stderr.trimmingCharacters(in: .whitespacesAndNewlines)
-            if result.code == 255 { detail = "cannot reach \(host) over SSH" + (detail.isEmpty ? "" : ": " + detail) }
-            throw MessageError(detail.isEmpty ? "git failed on \(host) (exit \(result.code))" : detail)
-        }
+        guard result.code == 0 else { throw failure(host, result) }
         return result.stdout
+    }
+
+    static func failure(_ host: String, _ result: ExecResult) -> MessageError {
+        var detail = result.stderr.trimmingCharacters(in: .whitespacesAndNewlines)
+        if result.code == 255 { detail = "cannot reach \(host) over SSH" + (detail.isEmpty ? "" : ": " + detail) }
+        return MessageError(detail.isEmpty ? "git failed on \(host) (exit \(result.code))" : detail)
     }
 
     static func parse(_ output: String) -> Facts {
@@ -163,6 +216,86 @@ enum RemoteWorktree {
         let path = destination(facts, branch: branch)
         _ = try run(host, ["add", facts.top, branch, path, "refs/heads/" + base], timeout: 120)
         return path
+    }
+
+    /// The first candidate agent installed on the host, found through its login
+    /// shell's PATH (the environment Rex starts the agent tab with).
+    static func agent(host: String, dir: String, candidates: [String]) throws -> String {
+        let result = try runner(host, ["agent", dir] + candidates, 15)
+        if result.code == 5 {
+            throw MessageError("no agent installed on \(host) (tried \(candidates.joined(separator: ", ")))")
+        }
+        guard result.code == 0 else { throw failure(host, result) }
+        for line in result.stdout.split(separator: "\n") where line.hasPrefix("agent\t") {
+            let name = String(line.dropFirst(6))
+            if candidates.contains(name) { return name }
+        }
+        throw MessageError("could not check agents on \(host)")
+    }
+
+    /// The instant agent worktree on a remote host: a suggested branch from
+    /// HEAD at the default-template destination, then a new session on that
+    /// host running the agent. Plain git over SSH, like the remote form.
+    static func instant(host: String, dir: String, candidates: [String], app: String?, resumePath: String) throws -> RemoteTaskResult {
+        let facts = try facts(host, dir)
+        let tree: Worktree
+        let session: String
+        if resumePath.isEmpty {
+            let agent = try agent(host: host, dir: facts.top, candidates: candidates)
+            tree = try createInstant(host: host, facts: facts, names: WorktreeKit.shuffledTaskWords())
+            session = try openAgent(host: host, tree: tree, agent: agent)
+        } else {
+            let path = try run(host, ["resume", facts.top, resumePath]).trimmingCharacters(in: .newlines)
+            guard let registered = facts.worktrees.first(where: { $0.path == path }) else {
+                throw MessageError("retry path is not a registered worktree of this repository: \(resumePath)")
+            }
+            tree = registered
+            if let existing = try Rex.sessionForDirectory(host, path, label: sessionLabel(tree)) {
+                session = existing
+            } else {
+                let agent = try agent(host: host, dir: path, candidates: candidates)
+                session = try openAgent(host: host, tree: tree, agent: agent)
+            }
+        }
+        if let app {
+            do { try Rex.doOn(host, app, "session.select", kv: ["session_id=" + session]) }
+            catch { throw MessageError("session \(session) exists on \(host) for \(tree.path), but switching to it failed: \(error)") }
+        }
+        return RemoteTaskResult(host: host, path: tree.path, branch: tree.branch, sessionID: session)
+    }
+
+    static func createInstant(host: String, facts: Facts, names: [String]) throws -> Worktree {
+        guard let main = facts.worktrees.first else { throw MessageError("cannot find the main checkout") }
+        let prefix = main.path + "."
+        let blocked = Set(facts.branches.compactMap { $0.split(separator: "/").first.map(String.init) })
+        let registered = Set(facts.worktrees.map(\.path))
+        let available = names.filter { !blocked.contains($0) && !registered.contains(prefix + $0) }
+        let out = try run(host, ["instant-add", facts.top, prefix] + available, timeout: 120)
+        for line in out.split(separator: "\n") where line.hasPrefix("created\t") {
+            let branch = String(line.dropFirst(8))
+            if available.contains(branch) { return Worktree(path: prefix + branch, branch: branch) }
+        }
+        throw MessageError("invalid Git worktree response; inspect \(facts.top) on \(host) before retrying")
+    }
+
+    private static func sessionLabel(_ tree: Worktree) -> String {
+        tree.branch.isEmpty ? RaptorPaths.basename(tree.path) : tree.branch
+    }
+
+    private static func openAgent(host: String, tree: Worktree, agent: String) throws -> String {
+        let label = sessionLabel(tree)
+        let out: String
+        do {
+            out = try Rex.runOn(host, ["new", label, "-c", tree.path, "--json", "--", agent])
+        } catch {
+            throw MessageError("worktree \(tree.path) exists on \(host), but its session could not open: \(error)")
+        }
+        guard let object = try? JSONSerialization.jsonObject(with: Data(out.utf8)) as? [String: Any],
+              let session = object["session_id"] as? String, !session.isEmpty else {
+            throw MessageError("invalid session response for \(tree.path); inspect \(host) before retrying")
+        }
+        Rex.recordLauncherCreation(host, session, label, tree.path)
+        return session
     }
 
     /// No force and no branch deletion, like the local remove.

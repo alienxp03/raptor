@@ -74,7 +74,7 @@ extension WorktreeKit {
     /// Shuffle once so collisions always try another word, never a suffix or a
     /// repeated candidate. Each branch name is a single one-vowel word.
     /// Cryptographically seeded Fisher-Yates, like crypto/rand in Go.
-    static func shuffledTaskWords() -> [String] {
+    package static func shuffledTaskWords() -> [String] {
         var names = taskWordList.split(whereSeparator: { $0.isWhitespace }).map(String.init)
         var rng = SystemRandomNumberGenerator()
         if names.count > 1 {

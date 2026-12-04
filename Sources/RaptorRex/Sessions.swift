@@ -468,8 +468,8 @@ public extension Rex {
 
     /// A label only narrows the search. Selecting a session opens its active
     /// window, so check the actual directory of that window's focused pane.
-    static func sessionForDirectory(_ host: String, _ dir: String) throws -> String? {
-        let name = RaptorPaths.basename(dir)
+    static func sessionForDirectory(_ host: String, _ dir: String, label: String? = nil) throws -> String? {
+        let name = label ?? RaptorPaths.basename(dir)
         let listing = try runOn(host, "ls", "--json")
         guard let sessions = decodeJSON(SessionsResponse.self, from: Data(listing.utf8))?.sessions else {
             throw RexError("could not read Rex session list")

@@ -3,6 +3,7 @@ local actions, executions = {}, {}
 local failure = false
 local pending = false
 local queued = {}
+local remote_pwd = "file://devbox/home/me/repo"
 rex = {
  action = function(a) actions[a.name] = a.run end,
  session = { describe_block = function() return { block = { owner = "iphone" } } end },
@@ -18,8 +19,15 @@ rex = {
   assert(action == "session.select")
   queued[#queued+1] = args.session_id
  end },
+ server = function(name)
+  assert(name == "devbox")
+  return { call = function(method, args)
+   assert(method == "block.method" and args.block_id == "rb")
+   return { pwd = remote_pwd }
+  end }
+ end,
  exec = function(command, opts)
-  assert(opts.timeout == 30)
+  assert(opts.timeout == (command[#command - 3] == "--host" and 150 or 30))
   executions[#executions+1] = command
   return { ok = not failure, stdout = failure and "" or "task-result", stderr = failure and "pi missing" or "" }
  end,
@@ -46,4 +54,18 @@ assert(#executions == count, "missing context must not start creation")
 failure = true
 local ok,err = pcall(run,{ session_id = "session", block_id = "origin" })
 assert(not ok and tostring(err):find("pi missing",1,true))
-print("Instant task action: passed (shared backend, owner fallback, pending-session deduplication, error reporting)")
+-- Remote pane: the backend gets the host and the pane's folder there; the
+-- action neither resolves a local owner nor queues a local select.
+failure = false
+local before = #queued
+run({ session_id = "rs", block_id = "rb", client_id = "mac", server = "devbox" })
+assert(table.concat(executions[#executions], "|") == "/demo/raptor|-session|rs|-block|rb|-client|mac|task|--host|devbox|--dir|/home/me/repo")
+assert(#queued == before, "remote selection happens on the remote host, not through the local queue")
+run({ session_id = "rs", block_id = "rb", server = "devbox" })
+assert(table.concat(executions[#executions], "|") == "/demo/raptor|-session|rs|-block|rb|task|--host|devbox|--dir|/home/me/repo",
+ "the backend must receive the remote origin pane to resolve its owner when the binding has no client")
+remote_pwd = nil
+count = #executions
+ok, err = pcall(run, { session_id = "rs", block_id = "rb", server = "devbox" })
+assert(not ok and tostring(err):find("which folder the pane is in on devbox", 1, true) and #executions == count)
+print("Instant task action: passed (remote host, shared backend, owner fallback, pending-session deduplication, error reporting)")

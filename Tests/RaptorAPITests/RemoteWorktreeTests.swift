@@ -1,5 +1,7 @@
 import Foundation
+import RaptorConfig
 import RaptorExecx
+import RaptorRex
 import RaptorWorktree
 import XCTest
 @testable import RaptorAPI
@@ -97,6 +99,56 @@ final class RemoteWorktreeTests: APITestCase {
         XCTAssertThrowsError(try RemoteWorktree.form(host: "devbox", dir: "/repo")) { error in
             XCTAssertEqual(String(describing: error), "cannot reach devbox over SSH: Connection refused")
         }
+    }
+
+    func testInstantCreationSkipsOccupiedNamesAndPreservesExistingFiles() throws {
+        useShell("/bin/sh")
+        let repo = try fixtureRepo(env)
+        _ = try WorktreeKit.gitOut(dir: repo, args: ["branch", "oak/topic"])
+        try put(repo + ".elm/keep", "original")
+        let facts = try RemoteWorktree.facts("devbox", repo)
+        // Another invocation has claimed this name since the snapshot.
+        _ = try WorktreeKit.gitOut(dir: repo, args: ["branch", "ash"])
+        let tree = try RemoteWorktree.createInstant(host: "devbox", facts: facts, names: ["oak", "elm", "ash", "fir"])
+        XCTAssertEqual(tree, Worktree(path: repo + ".fir", branch: "fir"))
+        XCTAssertEqual(try readFile(repo + ".elm/keep"), "original")
+        XCTAssertThrowsError(try RemoteWorktree.createInstant(host: "devbox", facts: facts, names: ["elm", "fir"]))
+    }
+
+    func testRemoteTaskResolvesPaneOwnerAndResumesWithoutSelection() throws {
+        useShell("/bin/sh")
+        let repo = try fixtureRepo(env)
+        let agent = repo + "/My Agent"
+        try put(agent, "#!/bin/sh\nexit 0\n")
+        let cfg = RaptorConfig(agent: agent, agents: [agent])
+        let ctx = Ctx(session: "session:origin", block: "block:origin")
+        let log = repo + "/rex.log"
+        env.set("CALL_LOG", log)
+        try fakeTool(env, "rex", """
+            echo "$*" >> "$CALL_LOG"
+            case " $* " in
+            *' session.describe_block '*) echo '{"block":{"owner":"client:remote"}}' ;;
+            *' client.list '*) echo '{"clients":[{"client_id":"client:remote","info":{"kind":"app"}}]}' ;;
+            *' new '*) echo '{"session_id":"session:created"}' ;;
+            *' ls --json '*) echo '{"sessions":[]}' ;;
+            *) echo '{}' ;;
+            esac
+            """)
+        let created = try RemoteTask.start(cfg: cfg, host: "devbox", dir: repo, context: ctx,
+                                           resumePath: "", select: true)
+        XCTAssertTrue(try readFile(log).contains("-C client:remote do session.select session_id=session:created"))
+        XCTAssertTrue(try readFile(log).contains("-- " + agent))
+        try Data().write(to: URL(fileURLWithPath: log))
+        let before = WorktreeKit.list(repo: repo)
+        let resumed = try RemoteTask.start(cfg: cfg, host: "devbox", dir: repo, context: Ctx(),
+                                           resumePath: created.path, select: false)
+        XCTAssertEqual(resumed, created)
+        XCTAssertEqual(WorktreeKit.list(repo: repo), before)
+        let calls = try readFile(log)
+        XCTAssertFalse(calls.contains("session.select") || calls.contains("focus_window") || calls.contains("client.list"))
+        XCTAssertThrowsError(try RemoteTask.start(cfg: cfg, host: "devbox", dir: repo, context: Ctx(),
+                                                  resumePath: "", select: true))
+        XCTAssertEqual(WorktreeKit.list(repo: repo), before)
     }
 
     func testValidationOrderAndExistingWorktreeDestination() {

@@ -287,12 +287,13 @@ final class PickerModel: ObservableObject {
         var target: String
     }
     private var cache: [CacheKey: CachedList] = [:]
+    // Pane titles change constantly (agents retitle their tabs), so they are
+    // not part of the key: restored values are display-only until the fresh
+    // form request answers.
     private struct FormContext: Hashable {
         let host: String?
         let session: String
         let block: String
-        let client: String
-        let title: String
         let repo: String?
     }
     private var formMetadata: [FormContext: APIResult] = [:]
@@ -1162,6 +1163,11 @@ final class PickerModel: ObservableObject {
                 if currentPage == .create { self.schedulePreview(immediate: true) }
             } catch {
                 guard !Task.isCancelled, token == self.generation, !self.closed else { return }
+                if currentPage == .create {
+                    // A cached repo may belong to the pane's previous directory.
+                    self.repo = nil
+                    self.schedulePreview()
+                }
                 self.loading = false
                 self.refreshing = false
                 // A refresh failure must not discard a usable cached list.
@@ -1413,18 +1419,17 @@ final class PickerModel: ObservableObject {
         branchDefaultApplied = false
     }
 
-    private func applyBranchDefault() {
-        guard !branchWasEdited, !branchDefaultApplied, branch.isEmpty,
-              let suggestedBranch, !suggestedBranch.isEmpty else { return }
-        branchDefaultApplied = true
+    private func applyBranchDefault(provisional: Bool = false) {
+        guard !branchWasEdited, !branchDefaultApplied else { return }
+        let suggestion = suggestedBranch ?? ""
+        branchDefaultApplied = !provisional && !suggestion.isEmpty
         settingBranchDefault = true
-        branch = suggestedBranch
+        branch = suggestion
         settingBranchDefault = false
     }
 
     private func formContext(repo: String?) -> FormContext {
-        FormContext(host: options.host, session: options.session, block: options.block, client: options.client,
-                    title: options.title, repo: repo)
+        FormContext(host: options.host, session: options.session, block: options.block, repo: repo)
     }
 
     private func rememberFormMetadata(_ result: APIResult, requestedRepo: String?) {
@@ -1447,19 +1452,22 @@ final class PickerModel: ObservableObject {
         destinationRoot = cached.destinationRoot
         targets = cached.targets ?? targets
         if !targets.contains(target) { target = cached.target ?? targets.first ?? "" }
-        applyAgentDefaults(cached)
-        applyBranchDefault()
+        applyAgentDefaults(cached, provisional: true)
+        applyBranchDefault(provisional: true)
         // Never restore validation: Create still requires a fresh preview.
     }
 
     // Config defaults apply once per form open; later refreshes never clobber
     // an in-progress selection.
-    private func applyAgentDefaults(_ result: APIResult) {
+    private func applyAgentDefaults(_ result: APIResult, provisional: Bool = false) {
         if let choices = result.agents, !choices.isEmpty {
             var seen = Set<String>()
             agentChoices = choices.map { $0.lowercased() }.filter { $0 != "none" && seen.insert($0).inserted }
         }
-        guard !agentDefaultsApplied else { return }
+        guard !agentDefaultsApplied else {
+            if !provisional { ensureAgentCatalog(for: agent) }
+            return
+        }
         let configured = result.agent.flatMap { $0.isEmpty ? nil : $0.lowercased() } ?? "none"
         agent = configured
         agentModel = result.agentModel ?? ""
@@ -1468,9 +1476,9 @@ final class PickerModel: ObservableObject {
         agentReasoning = result.agentReasoning ?? ""
         if configured != "none" {
             if let models = agentCatalogs[configured] { applyCatalogDefaults(models) }
-            else { ensureAgentCatalog(for: configured) }
+            else if !provisional { ensureAgentCatalog(for: configured) }
         }
-        agentDefaultsApplied = true
+        agentDefaultsApplied = !provisional
     }
 
     /// Config may store "provider/id"; split once so flags stay separate.
@@ -1569,6 +1577,7 @@ final class PickerModel: ObservableObject {
 
     func selectAgent(_ choice: String) {
         guard page == .create, createdPath == nil, choice == "none" || agentChoices.contains(choice) || choice == agent else { return }
+        agentDefaultsApplied = true
         guard choice != agent else { return }
         agent = choice
         agentProvider = ""
@@ -1579,6 +1588,7 @@ final class PickerModel: ObservableObject {
     }
 
     func selectAgentModel(_ model: AgentModelPayload) {
+        agentDefaultsApplied = true
         agent = agent == "none" ? "pi" : agent
         agentModel = model.id
         agentProvider = model.provider ?? ""
@@ -1586,6 +1596,7 @@ final class PickerModel: ObservableObject {
     }
 
     func selectAgentReasoning(_ level: String) {
+        agentDefaultsApplied = true
         agentReasoning = level
     }
 
@@ -1607,7 +1618,7 @@ final class PickerModel: ObservableObject {
 
     /// Discovery is cached by the backend; requests dedupe per agent.
     private func ensureAgentCatalog(for agent: String) {
-        guard page == .create else { return }
+        guard page == .create, contextReady, !closed, !busy else { return }
         guard agent != "none", !agent.isEmpty else {
             agentCatalogWarning = nil
             return

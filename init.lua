@@ -415,9 +415,26 @@ function M.setup(options)
 			if ctx.session_id == nil or ctx.block_id == nil then
 				error("raptor: instant task needs a session and origin pane", 0)
 			end
+			if instantLaunching then return { pending = true } end
+			local server = remote_server(ctx)
+			if server then
+				-- Git runs on the pane's host over SSH and the agent session opens
+				-- there; the backend runs here. Selecting on that host goes through
+				-- its own app client, not the one waiting on this action.
+				local dir = origin_dir(server_api(server), ctx)
+				if dir == "" then error("raptor: could not tell which folder the pane is in on " .. server, 0) end
+				local command = base_cmd(ctx)
+				for _, arg in ipairs({ "task", "--host", server, "--dir", dir }) do table.insert(command, arg) end
+				instantLaunching = true
+				local ok, result, err = pcall(rex.exec, command, { timeout = 150 })
+				instantLaunching = false
+				if not ok then error(result, 0) end
+				if result == nil then error(err, 0) end
+				if not result.ok then error("raptor: " .. result.stdout .. result.stderr, 0) end
+				return rex.json.decode(result.stdout)
+			end
 			ctx = resolve_context(ctx)
 			if ctx.client_id == nil then error("raptor: cannot identify the app client", 0) end
-			if instantLaunching then return { pending = true } end
 			if pendingInstantSession then
 				local listing, err = rex.call("session.list", {})
 				if not listing then error("raptor: " .. tostring(err), 0) end
