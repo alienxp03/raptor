@@ -26,6 +26,10 @@ final class RaptorDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate {
     private let outsideClickMonitor = OutsideClickMonitor()
     private var sizeSubscription: AnyCancellable?
     private var themeTimer: Timer?
+    // The Rex window the panel is centered on, followed while the panel shows.
+    private var anchorWindow: CGWindowID?
+    private var anchorFrame: CGRect?
+    private var followTimer: Timer?
     private var ready = false
     // The resident host: the panel and the backend child stay alive across
     // opens, so opening never spawns a process and never activates an app.
@@ -135,10 +139,12 @@ final class RaptorDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate {
         if panel?.isVisible != true, let area = anchor?.area {
             sourceCaret = CGPoint(x: area.minX + 18, y: area.minY + 38)
         }
+        anchorWindow = anchor?.window
+        anchorFrame = anchor?.area
         if let panel {
             panel.title = model.heading
-            if let (area, screen) = anchor {
-                panel.setFrame(PickerStyle.panelFrame(in: area, height: PickerStyle.height(for: model)).clamped(to: screen.visibleFrame), display: false)
+            if let anchor {
+                panel.setFrame(PickerStyle.panelFrame(in: anchor.area, height: PickerStyle.height(for: model)).clamped(to: anchor.screen.visibleFrame), display: false)
             }
         }
         // Warm same-origin directories are already actionable here, including
@@ -194,6 +200,46 @@ final class RaptorDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate {
         receiptMonitor.start()
         startOutsideClickDismissal(for: panel)
         startThemeRefresh()
+        startFollowingAnchor()
+    }
+
+    /// Keep the panel centered on its Rex window while that window moves or
+    /// resizes. The panel's own size never depends on the window's.
+    private func startFollowingAnchor() {
+        guard followTimer == nil, anchorWindow != nil else { return }
+        followTimer = Timer.scheduledTimer(withTimeInterval: 0.1, repeats: true) { [weak self] _ in
+            MainActor.assumeIsolated { self?.followAnchor() }
+        }
+        followTimer?.tolerance = 0.02
+    }
+
+    private func stopFollowingAnchor() {
+        followTimer?.invalidate()
+        followTimer = nil
+    }
+
+    private func followAnchor() {
+        guard let panel, panel.isVisible, let id = anchorWindow,
+              let frame = Self.windowFrame(id) else { stopFollowingAnchor(); return }
+        guard frame != anchorFrame else { return }
+        anchorFrame = frame
+        guard let screen = NSScreen.screens.first(where: { $0.frame.contains(CGPoint(x: frame.midX, y: frame.midY)) }) ?? panel.screen else { return }
+        let next = PickerStyle.panelFrame(in: frame, height: panel.frame.height).clamped(to: screen.visibleFrame)
+        if next != panel.frame { panel.setFrame(next, display: true) }
+    }
+
+    /// A window's frame in Cocoa coordinates, or nil once it is gone.
+    private static func windowFrame(_ id: CGWindowID) -> CGRect? {
+        guard let info = (CGWindowListCopyWindowInfo([.optionIncludingWindow], id) as? [[String: Any]])?.first,
+              let bounds = info[kCGWindowBounds as String] as? [String: Any],
+              let rect = CGRect(dictionaryRepresentation: bounds as CFDictionary) else { return nil }
+        return flipped(rect)
+    }
+
+    /// CGWindow bounds use a top-left origin; flip to Cocoa coordinates.
+    private static func flipped(_ rect: CGRect) -> CGRect {
+        let primaryTop = NSScreen.screens.first?.frame.maxY ?? 0
+        return CGRect(x: rect.minX, y: primaryTop - rect.maxY, width: rect.width, height: rect.height)
     }
 
     private func startOutsideClickDismissal(for picker: NSPanel) {
@@ -228,6 +274,7 @@ final class RaptorDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate {
         outsideClickMonitor.stop()
         model?.setPresented(false)
         stopThemeRefresh()
+        stopFollowingAnchor()
         panel?.orderOut(nil)
     }
 
@@ -304,28 +351,28 @@ final class RaptorDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate {
             ?? content.subviews.first as? NSHostingView<PickerView>
     }
 
-    private func invocationAnchor() -> (area: CGRect, screen: NSScreen)? {
+    private func invocationAnchor() -> (area: CGRect, screen: NSScreen, window: CGWindowID?)? {
         // For a warm accessory app, NSScreen.main may still refer to its previous
         // invocation. Use the foreground app's window before activating Raptor,
         // and anchor the picker to that window rather than to the whole screen.
         if let front = NSWorkspace.shared.frontmostApplication,
            front.processIdentifier != ProcessInfo.processInfo.processIdentifier,
            let windows = CGWindowListCopyWindowInfo([.optionOnScreenOnly, .excludeDesktopElements], kCGNullWindowID) as? [[String: Any]] {
-            let primaryTop = NSScreen.screens.first?.frame.maxY ?? 0
             for window in windows {
                 guard window[kCGWindowOwnerPID as String] as? Int32 == front.processIdentifier,
                       window[kCGWindowLayer as String] as? Int == 0,
                       let bounds = window[kCGWindowBounds as String] as? [String: Any],
-                      let rect = CGRect(dictionaryRepresentation: bounds as CFDictionary) else { continue }
-                // CGWindow bounds use a top-left origin; flip to Cocoa coordinates.
-                let frame = CGRect(x: rect.minX, y: primaryTop - rect.maxY, width: rect.width, height: rect.height)
+                      let rect = CGRect(dictionaryRepresentation: bounds as CFDictionary),
+                      // Skip popovers and tooltips: anchor to a real window.
+                      rect.width >= 200, rect.height >= 150 else { continue }
+                let frame = Self.flipped(rect)
                 if let screen = NSScreen.screens.first(where: { $0.frame.contains(CGPoint(x: frame.midX, y: frame.midY)) }) {
-                    return (frame, screen)
+                    return (frame, screen, window[kCGWindowNumber as String] as? CGWindowID)
                 }
             }
         }
         guard let screen = NSScreen.screens.first(where: { NSMouseInRect(NSEvent.mouseLocation, $0.frame, false) }) ?? NSScreen.main else { return nil }
-        return (screen.visibleFrame, screen)
+        return (screen.visibleFrame, screen, nil)
     }
 
     private func bringForward(_ picker: NSPanel) {
