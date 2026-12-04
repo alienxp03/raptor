@@ -49,7 +49,23 @@ run_helper label unknown <<< $'2\n\n\n'
 grep -q 'Could not identify the requesting Rex app' "$work/response"
 if grep -q -- 'session.select\|new --json' "$FIXTURE_LOG"; then exit 1; fi
 git -C "$tree" tag saved
-run_helper id C2 <<< $'delete 2\ny\n\n'
+mkdir "$tree/scratch"
+printf 'original contents\n' > "$tree/scratch/old"
+: > "$work/response"
+run_helper id C2 < <(
+  printf 'delete 2\n'
+  for ((attempt = 0; attempt < 100; attempt++)); do
+    if grep -qF '?? scratch/' "$work/response"; then
+      printf 'added during confirmation\n' > "$tree/scratch/new"
+      break
+    fi
+    sleep 0.05
+  done
+  printf 'DELETE\n\n\n'
+)
+grep -q 'Worktree changed during confirmation' "$work/response"
+test -f "$tree/scratch/new"
+run_helper id C2 <<< $'delete 2\nDELETE\n\n'
 test ! -e "$tree"
 
 src="$work/source"

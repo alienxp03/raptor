@@ -309,23 +309,14 @@ public extension Rex {
 
     /// JumpOnHost activates a row that lives on another host. The app keeps one
     /// client per server; the remote client shares the origin client's label, so the
-    /// row is selected through that host's copy of the app. Server-side focus is
-    /// the fallback when no matching client answers.
+    /// row is selected through that host's copy of the app. With no client
+    /// context, this can also change the server's active window.
     static func jumpOnHost(_ host: String, _ entry: SessionEntry, _ clientID: String) throws {
         if host.isEmpty || host == localHostLabel {
             return try jump(entry, clientID)
         }
-        let client = appClientOn(host, clientLabel(clientID))
-        if !client.isEmpty {
-            var kv = ["session_id=" + entry.sessionID]
-            if entry.kind == "window" {
-                kv.append("window_id=" + entry.id)
-            }
-            do {
-                return try doOn(host, client, "session.select", kv: kv)
-            } catch {
-                // Fall through to server-side focus, like Go's err == nil check.
-            }
+        if !clientID.isEmpty {
+            return try selectRemoteApp(host, entry, clientLabel: clientLabel(clientID))
         }
         let windows = try? hostWindows(host, entry.sessionID)
         if windows == nil || windows!.isEmpty {
@@ -335,6 +326,21 @@ public extension Rex {
             return try focusWindow(host, entry.sessionID, entry.id)
         }
         return try focusRemoteWindow(host, windows!, entry)
+    }
+
+    /// Wait for the requesting app to acknowledge the switch.
+    static func selectRemoteApp(_ host: String, _ entry: SessionEntry, clientLabel: String) throws {
+        let windowID = entry.kind == "window" ? entry.id : ""
+        if selectViaChannel(host: host, clientLabel: clientLabel, sessionID: entry.sessionID, windowID: windowID) {
+            return
+        }
+        let client = appClientOn(host, clientLabel)
+        guard !client.isEmpty else {
+            throw RexError("Could not identify the requesting Rex app on \(host).")
+        }
+        var args = ["session_id=" + entry.sessionID]
+        if !windowID.isEmpty { args.append("window_id=" + windowID) }
+        try doOn(host, client, "session.select", kv: args)
     }
 
     static func focusWindow(_ host: String, _ sessionID: String, _ windowID: String) throws {
@@ -503,8 +509,7 @@ public extension Rex {
         return (sid, false)
     }
 
-    /// SelectOnHost switches the host's app client to a session, falling back to
-    /// server-side focus on that host.
+    /// SelectOnHost switches the host's app client to a session when supplied.
     static func selectOnHost(_ host: String, _ sessionID: String, _ clientID: String) throws {
         let entry = SessionEntry(kind: "session", id: sessionID, path: sessionID, sessionID: sessionID)
         return try jumpOnHost(host, entry, clientID)

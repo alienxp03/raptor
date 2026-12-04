@@ -80,6 +80,18 @@ final class RemoteWorktreeTests: APITestCase {
         }
     }
 
+    func testCreateUsesLocalBaseBranchWhenATagSharesItsName() throws {
+        useShell("/bin/sh")
+        let repo = try fixtureRepo(env)
+        let git = WorktreeKit.gitOut
+        _ = try git(repo, ["tag", "release"])
+        _ = try git(repo, ["-c", "user.name=Test", "-c", "user.email=test@example.invalid",
+                           "-c", "commit.gpgsign=false", "commit", "--allow-empty", "-m", "branch tip"])
+        _ = try git(repo, ["branch", "release"])
+        let path = try RemoteWorktree.create(host: "devbox", dir: repo, branch: "topic", base: "release")
+        XCTAssertEqual(try git(path, ["rev-parse", "HEAD"]), try git(repo, ["rev-parse", "refs/heads/release"]))
+    }
+
     func testUnreachableHostNamesSSH() {
         RemoteWorktree.runner = { _, _, _ in ExecResult(stdout: "", stderr: "Connection refused", code: 255) }
         XCTAssertThrowsError(try RemoteWorktree.form(host: "devbox", dir: "/repo")) { error in

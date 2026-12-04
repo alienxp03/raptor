@@ -37,11 +37,12 @@ extension Handler {
 
     /// cacheMu must be held. Published slices are never changed after this call.
     func commitLauncher(_ items: [LauncherItem]?, _ hosts: [HostHeader]?) {
-        commitLauncherAt(items, hosts, launcher.scanStarted)
+        commitLauncherAt(items, hosts, launcher.scanStarted, sessionScanStarted: launcher.sessionScanStarted)
     }
 
     /// cacheMu must be held.
-    func commitLauncherAt(_ items: [LauncherItem]?, _ hosts: [HostHeader]?, _ started: Date) {
+    func commitLauncherAt(_ items: [LauncherItem]?, _ hosts: [HostHeader]?, _ started: Date,
+                          sessionScanStarted: Date? = nil) {
         var items = items ?? []
         // A failed host must not erase its last usable rows. Host headers still
         // report the error; successful empty hosts do replace their old rows.
@@ -71,7 +72,8 @@ extension Handler {
             items = merged
         }
         Catalog.applyLauncherPins(&items)
-        launcher = filterDeleted(LauncherCacheEntry(timestamp: Date(), scanStarted: started, items: items, hosts: hosts))
+        launcher = filterDeleted(LauncherCacheEntry(timestamp: Date(), scanStarted: started, items: items, hosts: hosts,
+                                                    sessionScanStarted: sessionScanStarted))
         items = launcher.items ?? []
         launcherLoaded = true
         launcherGeneration = generation
@@ -308,8 +310,8 @@ extension Handler {
     /// leaves a truncated file behind.
     func writeLauncherCache(_ items: [LauncherItem], _ hosts: [HostHeader]?) {
         // Called with cacheMu held (Go mirrors this lock-free scan-started read).
-        let started = launcher.scanStarted
-        let entry = LauncherCacheEntry(timestamp: Date(), scanStarted: started, items: items, hosts: hosts)
+        let entry = LauncherCacheEntry(timestamp: Date(), scanStarted: launcher.scanStarted, items: items, hosts: hosts,
+                                       sessionScanStarted: launcher.sessionScanStarted)
         let data = encodeLauncherCache(entry)
         let path = launcherCachePath()
         let dir = (path as NSString).deletingLastPathComponent
@@ -404,11 +406,12 @@ extension Handler {
     /// picker. Full scans also re-read folders, which takes seconds over SSH.
     func refreshSessionRows() {
         cacheMu.lock()
-        guard launcherLoaded, !sessionRowsRefreshing else {
+        guard launcherLoaded, !sessionRowsRefreshing, !revalidating else {
             cacheMu.unlock()
             return
         }
         sessionRowsRefreshing = true
+        let started = Date()
         let agents = activityLoaded ? activityAgents : nil
         cacheMu.unlock()
         DispatchQueue.global().async { [weak self] in
@@ -431,9 +434,10 @@ extension Handler {
                 self.sessionRowsRefreshing = false
                 self.cacheMu.unlock()
             }
-            guard self.launcherLoaded else { return }
+            // A full scan may have published newer rows while we were listing.
+            guard started >= self.launcher.scanStarted else { return }
             let folders = (self.launcher.items ?? []).filter { $0.kind != "session" }
-            self.commitLauncherAt(sessions + folders, hosts, self.launcher.scanStarted)
+            self.commitLauncherAt(sessions + folders, hosts, self.launcher.scanStarted, sessionScanStarted: started)
             self.notify?()
         }
     }

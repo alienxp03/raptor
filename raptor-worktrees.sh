@@ -78,8 +78,22 @@ checked_head() {
   printf '%s\t%s\n' "$head" "$ref"
 }
 
+worktree_snapshot() (
+  set -o pipefail
+  cd -- "$1" || return 1
+  # Capture staged contents and the raw files that the status lists. Archive
+  # whole untracked directories so new files under an existing row are visible.
+  git ls-files --stage -z | git hash-object --stdin || return 1
+  git status --porcelain=v1 -z --ignored=matching --no-renames |
+    while IFS= read -r -d '' row; do
+      path=${row:3}
+      path=${path%/}
+      if [[ -e $path || -L $path ]]; then printf '%s\0' "$path"; fi
+    done | tar -cf - --null -T - | git hash-object --stdin
+)
+
 delete_row() { # delete_row <row>
-  local p b m main dirty force="" ans before after current_dirty
+  local p b m main dirty force="" ans before after current_dirty snapshot="" current_snapshot=""
   IFS=$'\t' read -r p b m <<< "$1"
   if [ -n "$m" ]; then echo "That is the main checkout of its repository. Only extra worktrees can be deleted."; pause; return 1; fi
   main=${rows[0]%%$'\t'*}
@@ -89,6 +103,7 @@ delete_row() { # delete_row <row>
   echo; printf 'Delete worktree %s on %s\n  branch: %s\n  repo:   %s\n' "$p" "$where_label" "$b" "$main"
   dirty=$(git -C "$p" status --porcelain --ignored=matching) || { pause; return 1; }
   if [ -n "$dirty" ]; then
+    snapshot=$(worktree_snapshot "$p") || { echo "Could not read the worktree contents."; pause; return 1; }
     echo; echo "These modified, untracked or ignored files will be lost:"; printf '%s\n' "$dirty" | sed 's/^/  /'
     read -rp "Type DELETE to remove it anyway: " ans || return 1
     [ "$ans" = DELETE ] || { echo "Cancelled."; sleep 1; return 1; }
@@ -98,7 +113,10 @@ delete_row() { # delete_row <row>
     case "$ans" in y|Y|yes|YES) ;; *) echo "Cancelled."; sleep 1; return 1;; esac
   fi
   after=$(checked_head "$p") && current_dirty=$(git -C "$p" status --porcelain --ignored=matching) || { pause; return 1; }
-  if [[ $after != "$before" || $current_dirty != "$dirty" ]]; then
+  if [[ -n $force ]]; then
+    current_snapshot=$(worktree_snapshot "$p") || { echo "Could not recheck the worktree contents."; pause; return 1; }
+  fi
+  if [[ $after != "$before" || $current_dirty != "$dirty" || $current_snapshot != "$snapshot" ]]; then
     echo "Worktree changed during confirmation. Review it again."; pause; return 1
   fi
   if ! git -C "$main" worktree remove $force "$p"; then pause; return 1; fi

@@ -36,6 +36,9 @@ final class AgentLaunchTests: XCTestCase {
             ["codex", "--model", "gpt-6-luna"])
         XCTAssertEqual(
             AgentLaunch.command(agent: "claude", provider: "", model: "default", reasoning: ""), ["claude"])
+        XCTAssertEqual(
+            AgentLaunch.command(agent: "claude", provider: "", model: "", reasoning: ""), ["claude"])
+        XCTAssertNil(AgentLaunch.command(agent: "unknown", provider: "", model: "", reasoning: ""))
         XCTAssertNil(AgentLaunch.command(agent: "none", provider: "", model: "m", reasoning: ""))
     }
 

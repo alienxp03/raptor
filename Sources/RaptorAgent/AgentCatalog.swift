@@ -106,11 +106,17 @@ public enum AgentLaunch {
     }
 
     /// The full launch command: the agent executable, then its arguments.
-    /// `nil` means "do not launch", as for `arguments`.
+    /// A selected agent can launch with its own defaults without a model catalog.
     public static func command(
         agent: String, provider: String, model: String, reasoning: String
     ) -> [String]? {
-        arguments(agent: agent, provider: provider, model: model, reasoning: reasoning).map { [agent] + $0 }
+        if model.trimmingCharacters(in: .whitespaces).isEmpty {
+            switch agent {
+            case "pi", "codex", "claude": return [agent]
+            default: return nil
+            }
+        }
+        return arguments(agent: agent, provider: provider, model: model, reasoning: reasoning).map { [agent] + $0 }
     }
 
     /// Maps the UI reasoning choice; "default" and unknown values mean no flag.

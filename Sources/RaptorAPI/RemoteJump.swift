@@ -6,11 +6,6 @@ import RaptorWorktree
 import RaptorCatalog
 
 extension Handler {
-    /// Remote-host jump/select, mirroring Rex.jumpOnHost/selectOnHost. These call
-    /// the variadic Rex.doOn form explicitly: the Rex.doOn(kv: [String]) overload
-    /// currently forwards to itself and overflows the stack on remote hosts.
-    /// The control flow, budgets, and side effects (recordSelectedSession runs
-    /// inside doOn) match the Rex port exactly.
     func apiSelectOnHost(_ host: String, _ sessionID: String, _ clientID: String) throws {
         let entry = SessionEntry(kind: "session", id: sessionID, path: sessionID, sessionID: sessionID)
         return try apiJumpOnHost(host, entry, clientID)
@@ -20,59 +15,7 @@ extension Handler {
         if host.isEmpty || host == Rex.localHostLabel {
             return try Rex.jump(entry, clientID)
         }
-        let label = cachedClientLabel(clientID)
-        // Fast path: the host's long-lived channel, with the app client cached.
-        if Rex.selectViaChannel(host: host, clientLabel: label,
-                                sessionID: entry.sessionID, windowID: entry.kind == "window" ? entry.id : "") {
-            return
-        }
-        let client = Rex.appClientOn(host, label)
-        if !client.isEmpty {
-            do {
-                if entry.kind == "window" {
-                    try Rex.doOn(host, client, "session.select", kv: "session_id=\(entry.sessionID)", "window_id=\(entry.id)")
-                } else {
-                    try Rex.doOn(host, client, "session.select", kv: "session_id=\(entry.sessionID)")
-                }
-                return
-            } catch {
-                // Fall through to server-side focus, like Go's err == nil check.
-            }
-        }
-        let windows = apiHostWindows(host, entry.sessionID) ?? []
-        if windows.isEmpty {
-            throw MessageError("session \(entry.sessionLabel) has no windows on \(host)")
-        }
-        if entry.kind == "window" {
-            return try Rex.focusWindow(host, entry.sessionID, entry.id)
-        }
-        var active = windows[0].windowID
-        for window in windows where window.active {
-            active = window.windowID
-            break
-        }
-        return try Rex.focusWindow(host, entry.sessionID, active)
-    }
-
-    /// Rex.HostWindows port: raw window list of one remote session (labels are
-    /// not resolved; active defaults to the first window, like focusRemoteWindow).
-    private func apiHostWindows(_ host: String, _ sessionID: String) -> [(windowID: String, label: String, focusedBlockID: String, active: Bool)]? {
-        let payload = Rex.marshalSorted(["session_id": sessionID])
-        guard let out = try? Rex.runOn(host, ["api", "call", "-s", sessionID, "session.view", payload]),
-            let obj = (try? JSONSerialization.jsonObject(with: Data(out.utf8))) as? [String: Any] else {
-            return nil
-        }
-        let activeWindowID = obj["active_window_id"] as? String ?? ""
-        var windows: [(windowID: String, label: String, focusedBlockID: String, active: Bool)] = []
-        for window in obj["windows"] as? [[String: Any]] ?? [] {
-            let windowID = window["window_id"] as? String ?? ""
-            windows.append((
-                windowID: windowID,
-                label: window["label"] as? String ?? "",
-                focusedBlockID: window["focused_block_id"] as? String ?? "",
-                active: windowID == activeWindowID))
-        }
-        return windows
+        try Rex.selectRemoteApp(host, entry, clientLabel: cachedClientLabel(clientID))
     }
 
     // MARK: - CreateSessionOn / ClientLabel ports

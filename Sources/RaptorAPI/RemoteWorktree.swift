@@ -161,7 +161,7 @@ enum RemoteWorktree {
         let facts = try facts(host, dir, branch: branch)
         if let error = validationError(facts, branch: branch, base: base) { throw MessageError(error) }
         let path = destination(facts, branch: branch)
-        _ = try run(host, ["add", facts.top, branch, path, base], timeout: 120)
+        _ = try run(host, ["add", facts.top, branch, path, "refs/heads/" + base], timeout: 120)
         return path
     }
 

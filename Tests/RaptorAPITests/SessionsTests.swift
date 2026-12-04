@@ -150,12 +150,19 @@ final class SessionsTests: APITestCase {
         env.set("REX_TEST_LOG", log)
         let script = #"""
         #!/bin/sh
+        if [ "$1 $4 $5" = "--autostart=false do -e" ]; then
+          echo 'remote channel unavailable' >> "$REX_TEST_LOG"
+          exit 1
+        fi
         printf '%s\n' "$*" >> "$REX_TEST_LOG"
         case "$*" in
           'api call client.list {"kinds":["app"]}')
             echo '{"clients":[{"client_id":"client:local","info":{"kind":"app","label":"azuanz"}}]}' ;;
           '-S hades api call client.list {"kinds":["app"]}')
+            if [ "$REX_TEST_REMOTE_SELECT" = "no-app" ]; then echo '{"clients":[]}'; exit 0; fi
             echo '{"clients":[{"client_id":"client:remote-cli","info":{"kind":"cli","label":"other"}},{"client_id":"client:remote-app","info":{"kind":"app","label":"azuanz"}}]}' ;;
+          '-S hades -C client:remote-app do session.select session_id=r1')
+            if [ "$REX_TEST_REMOTE_SELECT" = "refused" ]; then echo 'selection refused' >&2; exit 1; fi ;;
         esac
         """#
         try put(dir + "/rex", script)
@@ -167,10 +174,18 @@ final class SessionsTests: APITestCase {
         }
         let got = try readFile(log)
         let want = "api call client.list {\"kinds\":[\"app\"]}\n"
+            + "remote channel unavailable\n"
             + "-S hades api call client.list {\"kinds\":[\"app\"]}\n"
             + "-S hades -C client:remote-app do session.select session_id=r1\n"
         if got != want {
             XCTFail("calls = \(got), want \(want)")
+        }
+
+        for failure in ["no-app", "refused"] {
+            env.set("REX_TEST_REMOTE_SELECT", failure)
+            let (_, error) = h.call("sessions.jump", params)
+            XCTAssertNotNil(error, "remote jump must report \(failure)")
+            XCTAssertFalse(try readFile(log).contains("session.focus_window"))
         }
     }
 
@@ -219,6 +234,10 @@ final class SessionsTests: APITestCase {
         env.set("REX_TEST_LOG", log)
         let script = #"""
         #!/bin/sh
+        if [ "$1 $4 $5" = "--autostart=false do -e" ]; then
+          echo 'remote channel unavailable' >> "$REX_TEST_LOG"
+          exit 1
+        fi
         printf '%s\n' "$*" >> "$REX_TEST_LOG"
         case "$*" in
           '-S hades ls --json') echo '{"sessions":[]}' ;;
@@ -227,11 +246,11 @@ final class SessionsTests: APITestCase {
           '-S hades api call client.list {"kinds":["app"]}')
             echo '{"clients":[{"client_id":"client:remote-app","info":{"kind":"app","label":"azuanz"}}]}' ;;
           'api call client.list {"kinds":["app"]}')
-            echo '{"clients":[{"client_id":"client:local","info":{"kind":"app","label":"azuanz"}}]}' ;;
+            echo '{"clients":[{"client_id":"client:create-local","info":{"kind":"app","label":"azuanz"}}]}' ;;
         esac
         """#
         try put(dir + "/rex", script)
-        let h = Handler(ctx: Ctx(client: "client:local"), cfg: .default())
+        let h = Handler(ctx: Ctx(client: "client:create-local"), cfg: .default())
         let params = "{\"host\":\"hades\",\"dir\":\"/home/azuan/workspace/hnhiring\"}"
         let (_, error) = h.call("sessions.create", params)
         if let error {
@@ -241,6 +260,7 @@ final class SessionsTests: APITestCase {
         let want = "-S hades ls --json\n"
             + "-S hades new --json -c /home/azuan/workspace/hnhiring hnhiring\n"
             + "api call client.list {\"kinds\":[\"app\"]}\n"
+            + "remote channel unavailable\n"
             + "-S hades api call client.list {\"kinds\":[\"app\"]}\n"
             + "-S hades -C client:remote-app do session.select session_id=remote-1\n"
         if got != want {
