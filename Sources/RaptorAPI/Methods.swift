@@ -558,7 +558,7 @@ extension Handler {
             if method == "worktrees.preview" {
                 var validationError = ""
                 do {
-                    try WorktreeKit.validate(repo: repo, branch: branch, base: base, path: path)
+                    try WorktreeKit.validate(repo: repo, branch: branch, base: base, path: path, pathIsCurrent: true)
                 } catch {
                     validationError = String(describing: error)
                 }

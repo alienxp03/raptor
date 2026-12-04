@@ -179,6 +179,13 @@ final class RaptorDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate {
         NSApp.unhide(nil)
         // AppKit controls the optional fade; no custom alpha animation.
         panel.alphaValue = 1
+        if !wasVisible {
+            // Lay out and draw the current page at its final size first, so the
+            // first frame (and AppKit's open animation) never shows the previous
+            // page or an unrendered panel that then jumps.
+            panel.contentView?.layoutSubtreeIfNeeded()
+            panel.displayIfNeeded()
+        }
         panel.makeKeyAndOrderFront(nil)
         if !wasVisible, let sourceCaret, let searchCaret {
             caretFlight?.play(from: sourceCaret, to: searchCaret, color: NSColor(PickerStyle.selection))

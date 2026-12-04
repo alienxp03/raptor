@@ -94,7 +94,10 @@ public enum WorktreeKit {
         }
     }
 
-    public static func validate(repo: String, branch: String, base: String, path: String) throws {
+    /// pathIsCurrent: the caller just computed `path` with previewPath, so the
+    /// Worktrunk destination is not evaluated a second time.
+    public static func validate(repo: String, branch: String, base: String, path: String,
+                                pathIsCurrent: Bool = false) throws {
         try validateNewBranch(repo: repo, branch: branch)
         if base.isEmpty { throw MessageError("choose a local base branch") }
         do {
@@ -102,7 +105,7 @@ public enum WorktreeKit {
         } catch {
             throw MessageError("local base branch not found: \(base)")
         }
-        let destination = try previewPath(repo: repo, branch: branch)
+        let destination = pathIsCurrent && !path.isEmpty ? path : try previewPath(repo: repo, branch: branch)
         if !path.isEmpty && path != destination {
             throw MessageError("destination differs from Worktrunk configuration: \(path) (expected \(destination))")
         }

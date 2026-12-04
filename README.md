@@ -41,7 +41,7 @@ rex config reload
 | `⇧⌘O` | Open Raptor |
 | `⇧⌘C` | Check out a pull request |
 | `⇧⌘N` | Create a worktree (form) |
-| `⌘⌥N` | Instant Pi worktree in a new session |
+| `⌘⌥N` | Instant agent worktree in a new session, on this Mac or a remote host (remote: plain git over SSH) |
 | `⌘⌥C` / `⌘⌥X` | Claude / Codex in a new tab of this session, in the current directory, on this Mac or a remote host (bind yourself) |
 | `⇧⌘L` | List, open, or delete the current repo's worktrees |
 | `⇧⌘P` | Pin or unpin the selected session or directory |
