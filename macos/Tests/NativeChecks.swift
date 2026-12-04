@@ -1306,6 +1306,24 @@ struct NativeChecks {
                      "Picker must open centered, slightly above the middle of the invoking window")
         require(taller.midX == screen.midX && taller.midY == eyeLevel,
                      "Picker placement must not depend on its opening height")
+        let display = CGRect(x: 0, y: 0, width: 1200, height: 800)
+        let low = CGRect(x: 100, y: 10, width: PickerStyle.width, height: 200)
+        let grown = PickerStyle.resizedFrame(low, height: 450, within: display)
+        require(grown.minY == 0 && grown.height == 450 && grown.minX == low.minX,
+                "A panel growing past the display's bottom must move back on screen, not to y=-240")
+        let placed = CGRect(x: 100, y: 300, width: PickerStyle.width, height: 200)
+        let fits = PickerStyle.resizedFrame(placed, height: 400, within: display)
+        require(fits.maxY == placed.maxY && fits.height == 400,
+                "A resized panel that still fits must keep its top edge (the search field) in place")
+        let tooTall = PickerStyle.resizedFrame(placed, height: 900, within: display)
+        require(tooTall.maxY == display.maxY && tooTall.minY == display.minY && tooTall.height == display.height,
+                "A panel taller than the display must shrink to it, search field and bottom controls on screen")
+        let shortDisplay = CGRect(x: 0, y: 100, width: 1200, height: 500)
+        let oversized = CGRect(x: 100, y: 0, width: PickerStyle.width, height: 650).fitted(inside: shortDisplay)
+        require(oversized.height == 500 && oversized.minY == shortDisplay.minY && oversized.maxY == shortDisplay.maxY,
+                "A followed panel taller than its display must be capped to it, not pushed off the bottom")
+        let offRight = CGRect(x: 1100, y: 300, width: PickerStyle.width, height: 200).fitted(inside: display)
+        require(offRight.maxX == display.maxX, "A followed panel must stay inside the anchor display")
         let decoded = try JSONDecoder().decode(APIResult.self, from: Data("{\"needs_repo\":false,\"base_branch\":\"main\",\"items\":[{\"path\":\"/a\",\"branch\":\"main\",\"is_main\":true}]}".utf8))
         require(decoded.items?.first?.isMain == true && decoded.baseBranch == "main")
 
@@ -1458,6 +1476,12 @@ struct NativeChecks {
                      "List help must exclude generic editing and inactive form keys")
         compactList.page = .create
         require(compactList.shortcuts.contains { $0.title == "Submit form" }, "Form help must include Raptor submission keys")
+        PickerStyle.anchorVisibleHeight = 300
+        require(PickerStyle.availableHeight == max(300 - PickerStyle.topInset - 24, 180)
+                    && PickerStyle.height(for: compactList) <= PickerStyle.availableHeight
+                    && PickerStyle.isCapped(compactList) == (PickerStyle.contentHeight(for: compactList) > PickerStyle.availableHeight),
+                "The panel and its content must be capped to the anchor display, scrolling forms when capped")
+        PickerStyle.anchorVisibleHeight = nil
         compactList.page = .worktrees
         compactList.shortcutsQuery = "no-such-shortcut"
         require(compactList.shortcuts.isEmpty && compactList.selectedShortcutID == nil, "Unknown help search must clear help selection")

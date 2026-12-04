@@ -46,12 +46,22 @@ struct PickerView: View {
     @State private var hoveredAgentControl: String?
     private enum Field { case search, branch, base, target, agent, agentModel, agentReasoning, submit, pullRequest, shortcuts }
 
+    /// A form scrolls only when the anchor display is too short for it, so the
+    /// submit controls stay reachable; otherwise it lays out as before.
+    @ViewBuilder private func fitting<Content: View>(_ form: Content) -> some View {
+        if PickerStyle.isCapped(model) {
+            ScrollView(.vertical) { form }
+        } else {
+            form
+        }
+    }
+
     var body: some View {
         ZStack {
             VStack(spacing: 0) {
                 header
-                if model.page == .pr { pullRequestForm }
-                else if model.page == .create { createForm } else { results }
+                if model.page == .pr { fitting(pullRequestForm) }
+                else if model.page == .create { fitting(createForm) } else { results }
                 status
                 footer
             }

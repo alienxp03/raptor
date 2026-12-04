@@ -466,13 +466,14 @@ public extension Rex {
         return message
     }
 
-    /// Prints the checkout's top level, Git common dir and branch, one per line.
-    /// Quoted like RemoteWorktree.script, so it survives any login shell.
+    /// Prints the checkout's top level, Git common dir, branch and Git dir, one
+    /// per line. Quoted like RemoteWorktree.script, so it survives any login shell.
     static let checkoutScript = """
     cd -- "$1" 2>/dev/null || exit 0
     top=$(git rev-parse --show-toplevel 2>/dev/null) || exit 0
     common=$(git rev-parse --path-format=absolute --git-common-dir 2>/dev/null) || exit 0
-    printf '%s\\n%s\\n%s\\n' "$top" "$common" "$(git branch --show-current 2>/dev/null)"
+    gitdir=$(git rev-parse --path-format=absolute --git-dir 2>/dev/null) || exit 0
+    printf '%s\\n%s\\n%s\\n%s\\n' "$top" "$common" "$(git branch --show-current 2>/dev/null)" "$gitdir"
     """
 
     /// Runs checkoutScript for a directory on the host; tests replace it.
@@ -503,20 +504,37 @@ public extension Rex {
         guard lines.count >= 2, lines[0].hasPrefix("/"), lines[1].hasPrefix("/") else {
             return RaptorPaths.basename(dir)
         }
-        let common = lines[1]
-        let main = RaptorPaths.basename(common) == ".git" ? (common as NSString).deletingLastPathComponent : common
-        return RaptorPaths.sessionName(main: main, worktree: lines[0], branch: lines.count > 2 ? lines[2] : "")
+        return RaptorPaths.sessionName(main: mainCheckout(top: lines[0], common: lines[1], gitDir: lines.count > 3 ? lines[3] : ""),
+                                       worktree: lines[0], branch: lines.count > 2 ? lines[2] : "")
     }
 
-    /// Labels only narrow the search; the folder name is always tried, for
-    /// sessions named before <repo>-<worktree>. Selecting a session opens its
-    /// active window, so check the actual directory of that window's focused pane.
+    /// The main checkout of a repository, seen from one of its checkouts. The
+    /// primary checkout owns the common Git dir, wherever that lives (git init
+    /// --separate-git-dir), so it is its own main. A linked worktree's main is
+    /// the folder holding .git, or the bare repository itself.
+    static func mainCheckout(top: String, common: String, gitDir: String) -> String {
+        if !gitDir.isEmpty, gitDir == common { return top }
+        return RaptorPaths.basename(common) == ".git" ? (common as NSString).deletingLastPathComponent : common
+    }
+
+    /// Per-call budget for finding a directory's session; a slow host must not
+    /// stall opening it.
+    static let directoryLookupTimeout = 5
+
+    /// The host's session whose active window's focused pane is in dir. Labels
+    /// only order the search (with the folder name, for sessions named before
+    /// <repo>-<worktree>): a renamed session, or one named after a branch the
+    /// checkout has since left, is still found by its directory. Selecting a
+    /// session opens its active window, so only that pane's directory counts.
     static func sessionForDirectory(_ host: String, _ dir: String, labels: [String] = []) throws -> String? {
         let names = Set(labels + [RaptorPaths.basename(dir)])
-        let listing = try runOn(host, "ls", "--json")
-        guard let sessions = decodeJSON(SessionsResponse.self, from: Data(listing.utf8))?.sessions else {
+        let budget = directoryLookupTimeout
+        let listing = try runOnBounded(host, budget, "ls", "--json")
+        guard let listed = decodeJSON(SessionsResponse.self, from: Data(listing.utf8))?.sessions else {
             throw RexError("could not read Rex session list")
         }
+        let candidates = listed.filter { !$0.sessionID.isEmpty }
+        let sessions = candidates.filter { names.contains($0.label) } + candidates.filter { !names.contains($0.label) }
         func directoryKey(_ path: String) -> String {
             if host.isEmpty || host == localHostLabel {
                 return URL(fileURLWithPath: path).resolvingSymlinksInPath().standardizedFileURL.path
@@ -524,12 +542,45 @@ public extension Rex {
             return path.count > 1 && path.hasSuffix("/") ? String(path.dropLast()) : path
         }
         let requested = directoryKey(dir)
-        for session in sessions where names.contains(session.label) && !session.sessionID.isEmpty {
-            guard let windows = try? hostWindows(host, session.sessionID),
-                  let window = windows.first(where: \.active) ?? (windows.count == 1 ? windows[0] : nil),
-                  !window.focusedBlockID.isEmpty else { continue }
-            let cwd = blockCwdInSession(session.sessionID, window.focusedBlockID, host: host)
-            if cwd.hasPrefix("/"), directoryKey(cwd) == requested { return session.sessionID }
+        // Check a few sessions at once, in priority order; the earliest match
+        // wins, and later checks are skipped once one is found. A probe that
+        // could not answer (transport, timeout, unparsable reply) leaves the
+        // question open: with no match, creating a session might duplicate it.
+        final class Probes: @unchecked Sendable {
+            let lock = NSLock()
+            var best = Int.max
+            var failure: Error?
+            func settled(before i: Int) -> Bool { lock.lock(); defer { lock.unlock() }; return best < i }
+            func match(_ i: Int) { lock.lock(); best = min(best, i); lock.unlock() }
+            func failed(_ error: Error) { lock.lock(); if failure == nil { failure = error }; lock.unlock() }
+        }
+        let probes = Probes()
+        let semaphore = DispatchSemaphore(value: sessionWindowWorkers)
+        let group = DispatchGroup()
+        let queue = DispatchQueue(label: "rex.sessionForDirectory", attributes: .concurrent)
+        for (i, session) in sessions.enumerated() {
+            semaphore.wait()
+            if probes.settled(before: i) { semaphore.signal(); break }
+            group.enter()
+            queue.async {
+                defer { semaphore.signal(); group.leave() }
+                guard !probes.settled(before: i) else { return }
+                do {
+                    let windows = try hostWindows(host, session.sessionID, timeout: budget)
+                    // No windows, or no single active pane: a valid "not here".
+                    guard let window = windows.first(where: \.active) ?? (windows.count == 1 ? windows[0] : nil),
+                          !window.focusedBlockID.isEmpty else { return }
+                    let cwd = try blockCwdChecked(session.sessionID, window.focusedBlockID, host: host, timeout: budget)
+                    if cwd.hasPrefix("/"), directoryKey(cwd) == requested { probes.match(i) }
+                } catch {
+                    probes.failed(error)
+                }
+            }
+        }
+        group.wait()
+        if probes.best < sessions.count { return sessions[probes.best].sessionID }
+        if let failure = probes.failure {
+            throw RexError("could not check whether a Rex session already shows \(dir)\(host.isEmpty ? "" : " on " + host); try again: \(shortHostError(failure))")
         }
         return nil
     }
@@ -626,8 +677,13 @@ extension Rex {
         return try focusWindow(host, entry.sessionID, active)
     }
 
-    static func hostWindows(_ host: String, _ sessionID: String) throws -> [APIWindow] {
-        let out = try apiCallOn(host, sessionID, "session.view", ["session_id": sessionID])
+    static func hostWindows(_ host: String, _ sessionID: String, timeout: Int? = nil) throws -> [APIWindow] {
+        let out: String
+        if let timeout {
+            out = try runOnBounded(host, timeout, ["api", "call", "-s", sessionID, "session.view", marshalSorted(["session_id": sessionID])])
+        } else {
+            out = try apiCallOn(host, sessionID, "session.view", ["session_id": sessionID])
+        }
         guard let view = decodeJSON(SessionViewResponse.self, from: Data(out.utf8)) else {
             throw RexError("could not parse the window list for \(sessionID)")
         }

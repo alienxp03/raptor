@@ -174,6 +174,12 @@ public extension Rex {
     /// BlockCwdInSession avoids inheriting an unrelated caller's REX_SESSION when
     /// a backend was explicitly given context for another session.
     static func blockCwdInSession(_ sessionID: String, _ blockID: String, host: String = "") -> String {
+        (try? blockCwdChecked(sessionID, blockID, host: host)) ?? ""
+    }
+
+    /// blockCwdInSession that tells a failed query (thrown) from a pane with no
+    /// known directory (""). A timeout bounds the call.
+    static func blockCwdChecked(_ sessionID: String, _ blockID: String, host: String = "", timeout: Int? = nil) throws -> String {
         if blockID.isEmpty { return "" }
         // Resolve reported cwd and foreground fallback in one Rex invocation.
         let script = "local ok, r = pcall(rex.block.call, 'com.superlogical.terminal', 'pwd', { block_id = '\(blockID)' }) "
@@ -186,7 +192,7 @@ public extension Rex {
             args.append(contentsOf: ["-s", sessionID])
         }
         args.append(contentsOf: ["-b", blockID, "-e", script])
-        guard let out = try? runOn(host, args) else { return "" }
+        let out = try timeout.map { try runOnBounded(host, $0, args) } ?? runOn(host, args)
         return reportedDirectory(out.trimmingCharacters(in: .whitespacesAndNewlines))
     }
 

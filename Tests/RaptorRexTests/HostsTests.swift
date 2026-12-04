@@ -109,4 +109,46 @@ final class HostsTests: XCTestCase {
         let got = readTextFile(log)
         XCTAssertFalse(got.contains("new "), "a verified directory match must reuse the session: \(got)")
     }
+
+    /// Labels only order the search: a renamed session, or one named after a
+    /// branch the checkout left, is reused by its directory.
+    func testSessionForDirectoryReusesAnySessionInTheDirectory() throws {
+        let dir = testTempDir()
+        prependPATH(dir)
+        writeExecutable(dir + "/rex", contents: """
+        #!/bin/sh
+        case "$*" in
+          'ls --json') echo '{"sessions":[{"session_id":"named","label":"raptor-main"},{"session_id":"renamed","label":"my notes"}]}' ;;
+          'api call -s '*session.view*) echo '{"active_window_id":"w","windows":[{"window_id":"w","focused_block_id":"b"}]}' ;;
+          'do -s named -b b '*) echo '/elsewhere' ;;
+          'do -s renamed -b b '*) echo '/Users/x/raptor' ;;
+        esac
+        """)
+        XCTAssertEqual(try Rex.sessionForDirectory("", "/Users/x/raptor", labels: ["raptor-hotfix"]), "renamed")
+    }
+
+    /// A probe that could not answer must not turn into a duplicate session;
+    /// a valid "no directory" answer still allows creating one.
+    func testSessionForDirectoryFailsWhenAProbeCannotAnswer() throws {
+        let dir = testTempDir()
+        prependPATH(dir)
+        setenvTemp("REX_TEST_VIEW", "fail")
+        writeExecutable(dir + "/rex", contents: """
+        #!/bin/sh
+        case "$*" in
+          'ls --json') echo '{"sessions":[{"session_id":"s1","label":"raptor"}]}' ;;
+          'api call -s '*session.view*)
+            if [ "$REX_TEST_VIEW" = fail ]; then echo 'server temporarily unavailable' >&2; exit 1; fi
+            echo '{"active_window_id":"w","windows":[{"window_id":"w","focused_block_id":"b"}]}' ;;
+          'do -s s1 -b b '*) echo '' ;;
+          'new '*) echo '{"session_id":"created"}' ;;
+        esac
+        """)
+        XCTAssertThrowsError(try Rex.sessionForDirectory("", "/Users/x/raptor")) { error in
+            XCTAssertTrue(String(describing: error).contains("try again"), "\(error)")
+        }
+        XCTAssertThrowsError(try Rex.createSessionOn("", "/Users/x/raptor"))
+        setenvTemp("REX_TEST_VIEW", "ok")
+        XCTAssertNil(try Rex.sessionForDirectory("", "/Users/x/raptor"))
+    }
 }

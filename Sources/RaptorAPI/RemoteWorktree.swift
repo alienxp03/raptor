@@ -88,16 +88,21 @@ enum RemoteWorktree {
       exit 5 ;;
     esac
     printf 'top\\t%s\\n' "$top"
+    # The primary checkout owns the common Git dir. With git init
+    # --separate-git-dir, worktree list names that metadata folder instead.
+    if [ "$(git rev-parse --path-format=absolute --git-dir)" = "$(git rev-parse --path-format=absolute --git-common-dir)" ]; then main=$top
+    else main=$(git worktree list --porcelain | sed -n '1s/^worktree //p'); fi
+    first=1
     git worktree list --porcelain | while IFS= read -r line; do
       case $line in
-      "worktree "*) printf 'wt\\t%s\\n' "${line#worktree }" ;;
+      "worktree "*)
+        if [ -n "$first" ]; then printf 'wt\\t%s\\n' "$main"; first=; else printf 'wt\\t%s\\n' "${line#worktree }"; fi ;;
       "branch refs/heads/"*) printf 'wtbranch\\t%s\\n' "${line#branch refs/heads/}" ;;
       esac
     done
     git for-each-ref --format='ref%09%(refname:strip=2)%09%(HEAD)' refs/heads/
     [ "$mode" = check ] || exit 0
     git check-ref-format --branch "$3" >/dev/null 2>&1 && printf 'refok\\t1\\n'
-    main=$(git worktree list --porcelain | sed -n '1s/^worktree //p')
     dest="${main%/*}/${main##*/}.$(printf '%s' "$3" | tr / -)"
     printf 'dest\\t%s\\n' "$dest"
     if [ -e "$dest" ] || [ -L "$dest" ]; then printf 'exists\\t1\\n'; fi

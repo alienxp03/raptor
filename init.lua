@@ -335,9 +335,16 @@ function M.setup(options)
 
 			-- direct mode: open a known directory without the picker
 			if args.dir then
+				local target = args.target or "session"
+				local server = remote_server(ctx)
 				local cmd = base_cmd(ctx)
+				-- A remote pane's IDs belong to its host: open and select there.
+				if server then
+					table.insert(cmd, "-host")
+					table.insert(cmd, server)
+				end
 				table.insert(cmd, "direct")
-				table.insert(cmd, args.target or "session")
+				table.insert(cmd, target)
 				table.insert(cmd, args.dir)
 				local r, err = rex.exec(cmd, { timeout = 30 })
 				if r == nil then
@@ -346,7 +353,7 @@ function M.setup(options)
 				if not r.ok then
 					error("raptor: " .. r.stdout .. r.stderr, 0)
 				end
-				return { target = args.target or "session", dir = args.dir }
+				return { target = target, dir = args.dir, server = server }
 			end
 
 			return show_picker(resolve_context(ctx), "dirs")

@@ -302,7 +302,7 @@ extension Rex {
 
     /// NormalizeHost collapses a local display name to the empty host so actions
     /// take the local code path.
-    static func normalizeHost(_ host: String) -> String {
+    public static func normalizeHost(_ host: String) -> String {
         if isLocalHost(host) {
             return ""
         }

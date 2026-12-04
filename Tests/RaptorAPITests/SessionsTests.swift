@@ -234,14 +234,24 @@ final class SessionsTests: APITestCase {
         printf '%s\n' "$*" >> "$REX_TEST_LOG"
         case "$*" in
           'ls --json') echo '{"sessions":[{"session_id":"existing","label":"raptor"}]}' ;;
+          'api call -s existing session.view '*) echo '{"active_window_id":"w","windows":[{"window_id":"w","focused_block_id":"b"}]}' ;;
+          'do -s existing -b b '*) echo '/projects/raptor' ;;
           *) exit 1 ;;
         esac
         """#)
         let h = Handler(ctx: Ctx(client: "client"), cfg: .default())
         let (result, error) = h.call("sessions.create", "{\"host\":\"\",\"dir\":\"/projects/raptor\",\"defer_select\":true}")
         XCTAssertNil(error)
-        XCTAssertEqual(try jsonDict(result?.encode() ?? "{}")["session_id"] as? String, "existing")
-        XCTAssertEqual(try readFile(log), "ls --json\n")
+        let reply = try jsonDict(result?.encode() ?? "{}")
+        XCTAssertEqual(reply["session_id"] as? String, "existing")
+        XCTAssertEqual(reply["existing"] as? Bool, true)
+        // Reused only after its pane's directory is verified; the Lua action
+        // selects it once it returns, so the backend must not.
+        let got = try readFile(log)
+        XCTAssertTrue(got.hasPrefix("ls --json\napi call -s existing session.view "), got)
+        XCTAssertTrue(got.contains("do -s existing -b b "), got)
+        XCTAssertFalse(got.contains("session.select"), "selection was not deferred: \(got)")
+        XCTAssertFalse(got.contains("new --json"), got)
     }
 
     func testResolveTypedDirectoryValidatesAndExpandsPath() throws {
@@ -276,7 +286,7 @@ final class SessionsTests: APITestCase {
         fi
         printf '%s\n' "$*" >> "$REX_TEST_LOG"
         case "$*" in
-          '-S hades ls --json') echo '{"sessions":[]}' ;;
+          '-S hades --timeout 5s ls --json') echo '{"sessions":[]}' ;;
           '-S hades new --json -c /home/azuan/workspace/hnhiring hnhiring')
             echo '{"session_id":"remote-1"}' ;;
           '-S hades api call client.list {"kinds":["app"]}')
@@ -293,7 +303,7 @@ final class SessionsTests: APITestCase {
             XCTFail("\(error)")
         }
         let got = try readFile(log)
-        let want = "-S hades ls --json\n"
+        let want = "-S hades --timeout 5s ls --json\n"
             + "-S hades new --json -c /home/azuan/workspace/hnhiring hnhiring\n"
             + "api call client.list {\"kinds\":[\"app\"]}\n"
             + "remote channel unavailable\n"

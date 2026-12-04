@@ -53,6 +53,15 @@ func destinationLabel(_ s: SetupState) -> String {
     return baseOf(s.path)
 }
 
+/// A new session for a plain (non-PR) worktree follows the session naming
+/// rule, <repo>-<worktree>; PR destinations and tabs keep destinationLabel.
+func openLabel(_ s: SetupState, target: String, path: String) -> String {
+    if target == "session", (try? parse(s.url, "")) == nil {
+        return Rex.sessionName("", path)
+    }
+    return destinationLabel(s)
+}
+
 func uncertainTransport(_ error: (any Error)?) -> Bool {
     guard let error else { return false }
     let message = String(describing: error).lowercased()
@@ -224,7 +233,7 @@ extension Pullrequest {
             let executable = executablePath()
             // Setup is a child command. Even a failure returns to a fresh usable login shell.
             let wrapper = setupWrapper(executable, p, after: launch)
-            let label = destinationLabel(s)
+            let label = openLabel(s, target: target, path: p)
             var args = ["new", label, "-c", p, "--json"]
             if target == "tab" {
                 args = ["window", "new", "-s", ctx.session, label, "-c", p, "--json"]

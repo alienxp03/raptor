@@ -72,6 +72,27 @@ final class RemoteWorktreeTests: APITestCase {
         }
     }
 
+    /// git init --separate-git-dir: worktree list names the metadata folder,
+    /// but the checkout itself is the main worktree; names derive from it.
+    func testSeparateGitDirPrimaryCheckoutIsTheMainWorktree() throws {
+        useShell("/bin/sh")
+        let root = URL(fileURLWithPath: makeTempDir()).resolvingSymlinksInPath().path
+        let repo = root + "/task repo"
+        try FileManager.default.createDirectory(atPath: repo, withIntermediateDirectories: false)
+        for args in [
+            ["init", "-q", "-b", "main", "--separate-git-dir", root + "/external-metadata"],
+            ["-c", "user.name=t", "-c", "user.email=t@t", "-c", "commit.gpgsign=false", "commit", "-q", "--allow-empty", "-m", "start"],
+        ] {
+            _ = try WorktreeKit.gitOut(dir: repo, args: args)
+        }
+        let facts = try RemoteWorktree.facts("devbox", repo, branch: "otter")
+        XCTAssertEqual(facts.worktrees.first?.path, repo)
+        XCTAssertEqual(facts.destination, root + "/task repo.otter")
+        let tree = try RemoteWorktree.createInstant(host: "devbox", facts: facts, names: ["crab"])
+        XCTAssertEqual(tree.path, root + "/task repo.crab")
+        XCTAssertEqual(RemoteWorktree.sessionLabel(facts, tree), "task-repo-crab")
+    }
+
     func testMissingFolderAndNonRepositoryReportErrors() throws {
         useShell("/bin/sh")
         XCTAssertThrowsError(try RemoteWorktree.form(host: "devbox", dir: "/nonexistent/raptor")) { error in

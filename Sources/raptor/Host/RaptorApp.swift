@@ -141,10 +141,11 @@ final class RaptorDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate {
         }
         anchorWindow = anchor?.window
         anchorFrame = anchor?.area
+        if let anchor { PickerStyle.anchorVisibleHeight = anchor.screen.visibleFrame.height }
         if let panel {
             panel.title = model.heading
             if let anchor {
-                panel.setFrame(PickerStyle.panelFrame(in: anchor.area, height: PickerStyle.height(for: model)).clamped(to: anchor.screen.visibleFrame), display: false)
+                panel.setFrame(PickerStyle.panelFrame(in: anchor.area, height: PickerStyle.height(for: model)).fitted(inside: anchor.screen.visibleFrame), display: false)
             }
         }
         // Warm same-origin directories are already actionable here, including
@@ -223,9 +224,25 @@ final class RaptorDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate {
               let frame = Self.windowFrame(id) else { stopFollowingAnchor(); return }
         guard frame != anchorFrame else { return }
         anchorFrame = frame
-        guard let screen = NSScreen.screens.first(where: { $0.frame.contains(CGPoint(x: frame.midX, y: frame.midY)) }) ?? panel.screen else { return }
-        let next = PickerStyle.panelFrame(in: frame, height: panel.frame.height).clamped(to: screen.visibleFrame)
+        guard let limit = anchorDisplayFrame() else { return }
+        if PickerStyle.anchorVisibleHeight != limit.height {
+            // Moved to another display: size the content for it too.
+            PickerStyle.anchorVisibleHeight = limit.height
+            model?.objectWillChange.send()
+        }
+        let height = model.map { PickerStyle.height(for: $0) } ?? panel.frame.height
+        let next = PickerStyle.panelFrame(in: frame, height: height).fitted(inside: limit)
         if next != panel.frame { panel.setFrame(next, display: true) }
+    }
+
+    /// The visible frame of the display holding the anchor window, else the
+    /// panel's own display.
+    private func anchorDisplayFrame() -> CGRect? {
+        if let frame = anchorFrame,
+           let screen = NSScreen.screens.first(where: { $0.frame.contains(CGPoint(x: frame.midX, y: frame.midY)) }) {
+            return screen.visibleFrame
+        }
+        return (panel?.screen ?? NSScreen.main)?.visibleFrame
     }
 
     /// A window's frame in Cocoa coordinates, or nil once it is gone.
@@ -410,9 +427,10 @@ final class RaptorDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate {
         if let material = panel.contentView { PickerStyle.applyPanelTheme(to: material) }
         let height = PickerStyle.height(for: model)
         guard abs(panel.frame.height - height) > 0.5 else { return }
-        // resh resizes with no motion: setFrame(animate: false), top edge pinned.
-        let frame = NSRect(x: panel.frame.minX, y: panel.frame.maxY - height,
-                           width: panel.frame.width, height: height)
+        // resh resizes with no motion: setFrame(animate: false), top edge pinned
+        // while the panel still fits on the anchor display.
+        var frame = NSRect(x: panel.frame.minX, y: panel.frame.maxY - height, width: panel.frame.width, height: height)
+        if let limit = anchorDisplayFrame() { frame = PickerStyle.resizedFrame(panel.frame, height: height, within: limit) }
         panel.setFrame(frame, display: true)
     }
 

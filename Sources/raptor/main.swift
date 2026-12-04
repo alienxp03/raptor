@@ -204,11 +204,27 @@ case "setup":
     }
 case "direct":
     guard sub.count >= 2 else {
-        FileHandle.standardError.write(Data(("usage: raptor direct <target> <dir>\n").utf8))
+        FileHandle.standardError.write(Data(("usage: raptor [-host HOST] direct <target> <dir>\n").utf8))
         exit(2)
     }
+    let directArgs = sub
+    let directHost = Rex.normalizeHost(ctx.host)
     do {
-        try RaptorDispatch.dispatch(target: sub[0], dir: sub[1], ctx: ctx, cfg: cfg)
+        if !directHost.isEmpty {
+            // The pane is on that host: everything happens there, and the app is
+            // switched through that host's server, never by changing local Rex.
+            // A new session or tab needs the requesting app (the given client, or
+            // the pane's owner): find it before creating anything.
+            let target = directArgs[0]
+            let app = target == "session" || target == "tab" ? try Rex.requestingApp(on: directHost, context: ctx) : ""
+            _ = try RaptorDispatch.dispatchRemote(host: directHost, target: target, dir: directArgs[1], ctx: ctx) { sessionID, windowID in
+                var kv = ["session_id=" + sessionID]
+                if !windowID.isEmpty { kv.append("window_id=" + windowID) }
+                try Rex.doOn(directHost, app, "session.select", kv: kv)
+            }
+        } else {
+            try RaptorDispatch.dispatch(target: directArgs[0], dir: directArgs[1], ctx: ctx, cfg: cfg)
+        }
     } catch {
         fail(String(describing: error))
     }

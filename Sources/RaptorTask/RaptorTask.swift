@@ -217,8 +217,10 @@ public extension RaptorTask {
         result.sessionID = inSession ? ctx.session : opened?.sessionID
         result.windowID = window?.windowID
         result.blockID = window?.blockIDs?.first
-        if createErr == nil, let sessionID = result.sessionID, !sessionID.isEmpty {
-            Rex.recordLauncherCreation("", sessionID, inSession ? tree.branch : sessionName, tree.path)
+        // A new session is published at once. Finishing in the bootstrap session
+        // publishes its new name only once the rename below succeeds.
+        if !inSession, createErr == nil, let sessionID = result.sessionID, !sessionID.isEmpty {
+            Rex.recordLauncherCreation("", sessionID, sessionName, tree.path)
         }
         let destination = OpenResult(path: tree.path, sessionID: result.sessionID, windowID: result.windowID, blockID: result.blockID)
         if pending {
@@ -234,10 +236,15 @@ public extension RaptorTask {
         if window == nil || (result.sessionID ?? "").isEmpty || (result.windowID ?? "").isEmpty || (pending && (result.blockID ?? "").isEmpty) {
             throw fail(MessageError("worktree preserved at \(tree.path); session creation response was invalid; inspect the session before retrying"))
         }
-        do {
-            if inSession {
+        if inSession {
+            do {
                 _ = try taskRexRun(["session", "rename", ctx.session, sessionName])
+            } catch {
+                throw fail(MessageError("\(title) tab \(result.windowID ?? "") and worktree \(tree.path) were created in session \(ctx.session), but renaming it to \(sessionName) failed: \(error)"))
             }
+            Rex.recordLauncherCreation("", ctx.session, sessionName, tree.path)
+        }
+        do {
             try Rex.doAction(client: ctx.client, action: "session.select",
                              kv: ["session_id=" + (result.sessionID ?? ""), "window_id=" + (result.windowID ?? "")])
         } catch {

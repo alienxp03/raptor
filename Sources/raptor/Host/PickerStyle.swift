@@ -121,6 +121,14 @@ enum PickerStyle {
                width: width, height: height)
     }
 
+    /// A panel resized to `height` keeps its top edge, so the search field
+    /// stays put, while it fits inside `limit` (the anchor display's visible
+    /// frame). Otherwise it moves back inside; a panel taller than `limit`
+    /// keeps its top, and the search field, on screen.
+    static func resizedFrame(_ current: CGRect, height: CGFloat, within limit: CGRect) -> CGRect {
+        CGRect(x: current.minX, y: current.maxY - height, width: current.width, height: height).fitted(inside: limit)
+    }
+
     static func branchLines(for item: PickerItem) -> Int {
         guard let branch = item.branch else { return 1 }
         let label = branch + (item.isMain == true ? " · primary" : "")
@@ -177,15 +185,32 @@ enum PickerStyle {
         if deletion.phase == .forceConfirm { content += 38 }
         if deletion.error != nil { content += 52 }
         if (deletion.plan == nil && deletion.phase == .loading) || deletion.phase == .deleting { content += 30 }
-        let available = (NSScreen.main?.visibleFrame.height ?? 800) - topInset - 24
-        return min(max(searchHeight + (content + 39) * scale, 180), max(available, 180))
+        return min(max(searchHeight + (content + 39) * scale, 180), availableHeight)
     }
 
-    @MainActor static func height(for model: PickerModel) -> CGFloat {
+    /// Visible height of the display the panel is anchored to (the Rex
+    /// window's display); the app sets it when it places the panel.
+    static var anchorVisibleHeight: CGFloat?
+
+    /// The tallest the panel may be, so all of it fits on its display.
+    static var availableHeight: CGFloat {
+        max((anchorVisibleHeight ?? NSScreen.main?.visibleFrame.height ?? 800) - topInset - 24, 180)
+    }
+
+    /// The panel height: its content, capped to the anchor display.
+    static func height(for model: PickerModel) -> CGFloat {
+        min(contentHeight(for: model), availableHeight)
+    }
+
+    /// True when the content is taller than the display allows, so forms scroll.
+    static func isCapped(_ model: PickerModel) -> Bool {
+        contentHeight(for: model) > availableHeight
+    }
+
+    static func contentHeight(for model: PickerModel) -> CGFloat {
         if let deletion = model.sessionDeletion { return deletionHeight(deletion) }
         if model.shortcutsPresented {
-            let available = (NSScreen.main?.visibleFrame.height ?? 800) - topInset - 24
-            return min(594 * scale, max(available, 180))
+            return min(594 * scale, availableHeight)
         }
         if model.page == .pr {
             // Status is available once GitHub metadata resolves; progress gets
@@ -216,21 +241,23 @@ enum PickerStyle {
             + CGFloat(hostHeaders.count) * agentGroupHeight + CGFloat(hostSpacing) * agentGroupSpacing
         let content = searchHeight + rows * rowHeight + groups + wrappedRow
             + 8 * scale + detail + footerHeight + status
-        let available = (NSScreen.main?.visibleFrame.height ?? 800) - topInset - 24
-        return min(content, max(available, 180))
+        return min(content, availableHeight)
     }
 }
 
 extension CGRect {
-    /// Keep a panel frame fully inside `limit` when it overlaps it.
-    func clamped(to limit: CGRect) -> CGRect {
-        guard intersects(limit) else { return self }
+    /// Move this frame inside `limit`, whether or not it overlaps it now. When
+    /// it is larger than `limit`, its top and left edges win.
+    func fitted(inside limit: CGRect) -> CGRect {
         var origin = self.origin
-        if origin.x < limit.minX { origin.x = limit.minX }
+        // Never taller than the display: keep the top, give up the bottom.
+        let height = min(self.height, limit.height)
+        origin.y = maxY - height
         if origin.x + width > limit.maxX { origin.x = limit.maxX - width }
+        if origin.x < limit.minX { origin.x = limit.minX }
         if origin.y < limit.minY { origin.y = limit.minY }
         if origin.y + height > limit.maxY { origin.y = limit.maxY - height }
-        return CGRect(origin: origin, size: size)
+        return CGRect(x: origin.x, y: origin.y, width: width, height: height)
     }
 }
 
