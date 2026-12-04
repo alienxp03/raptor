@@ -466,10 +466,53 @@ public extension Rex {
         return message
     }
 
-    /// A label only narrows the search. Selecting a session opens its active
-    /// window, so check the actual directory of that window's focused pane.
-    static func sessionForDirectory(_ host: String, _ dir: String, label: String? = nil) throws -> String? {
-        let name = label ?? RaptorPaths.basename(dir)
+    /// Prints the checkout's top level, Git common dir and branch, one per line.
+    /// Quoted like RemoteWorktree.script, so it survives any login shell.
+    static let checkoutScript = """
+    cd -- "$1" 2>/dev/null || exit 0
+    top=$(git rev-parse --show-toplevel 2>/dev/null) || exit 0
+    common=$(git rev-parse --path-format=absolute --git-common-dir 2>/dev/null) || exit 0
+    printf '%s\\n%s\\n%s\\n' "$top" "$common" "$(git branch --show-current 2>/dev/null)"
+    """
+
+    /// Runs checkoutScript for a directory on the host; tests replace it.
+    static var checkoutRunner: (_ host: String, _ dir: String) -> String? = { host, dir in
+        let local = host.isEmpty || host == localHostLabel
+        let args = ["-c", checkoutScript, "raptor", dir]
+        let result: ExecResult?
+        if local {
+            result = try? runCmd(dir: "", timeout: 5, name: "/bin/sh", args: args)
+        } else {
+            let remote = (["sh"] + args).map { "'" + $0.replacingOccurrences(of: "'", with: "'\"'\"'") + "'" }
+                .joined(separator: " ")
+            let control = RaptorPaths.home() + "/.ssh/raptor-%C"
+            result = try? runCmd(dir: "", timeout: 8, name: "ssh", args: [
+                "-o", "BatchMode=yes", "-o", "ConnectTimeout=4",
+                "-o", "ControlMaster=auto", "-o", "ControlPath=" + control, "-o", "ControlPersist=120",
+                host, remote,
+            ])
+        }
+        guard let result, result.code == 0 else { return nil }
+        return result.stdout
+    }
+
+    /// New session name for a directory on the host: <repo dir>-<worktree>
+    /// inside a Git checkout, else the folder name.
+    static func sessionName(_ host: String, _ dir: String) -> String {
+        let lines = (checkoutRunner(host, dir) ?? "").split(separator: "\n", omittingEmptySubsequences: false).map(String.init)
+        guard lines.count >= 2, lines[0].hasPrefix("/"), lines[1].hasPrefix("/") else {
+            return RaptorPaths.basename(dir)
+        }
+        let common = lines[1]
+        let main = RaptorPaths.basename(common) == ".git" ? (common as NSString).deletingLastPathComponent : common
+        return RaptorPaths.sessionName(main: main, worktree: lines[0], branch: lines.count > 2 ? lines[2] : "")
+    }
+
+    /// Labels only narrow the search; the folder name is always tried, for
+    /// sessions named before <repo>-<worktree>. Selecting a session opens its
+    /// active window, so check the actual directory of that window's focused pane.
+    static func sessionForDirectory(_ host: String, _ dir: String, labels: [String] = []) throws -> String? {
+        let names = Set(labels + [RaptorPaths.basename(dir)])
         let listing = try runOn(host, "ls", "--json")
         guard let sessions = decodeJSON(SessionsResponse.self, from: Data(listing.utf8))?.sessions else {
             throw RexError("could not read Rex session list")
@@ -481,7 +524,7 @@ public extension Rex {
             return path.count > 1 && path.hasSuffix("/") ? String(path.dropLast()) : path
         }
         let requested = directoryKey(dir)
-        for session in sessions where session.label == name && !session.sessionID.isEmpty {
+        for session in sessions where names.contains(session.label) && !session.sessionID.isEmpty {
             guard let windows = try? hostWindows(host, session.sessionID),
                   let window = windows.first(where: \.active) ?? (windows.count == 1 ? windows[0] : nil),
                   !window.focusedBlockID.isEmpty else { continue }
@@ -492,8 +535,8 @@ public extension Rex {
     }
 
     static func createSessionOn(_ host: String, _ dir: String) throws -> (id: String, existing: Bool) {
-        let name = RaptorPaths.basename(dir)
-        if let sid = try sessionForDirectory(host, dir) { return (sid, true) }
+        let name = sessionName(host, dir)
+        if let sid = try sessionForDirectory(host, dir, labels: [name]) { return (sid, true) }
         let out = try runOn(host, "new", "--json", "-c", dir, name)
         struct CreateResult: Decodable {
             var sessionID: String?

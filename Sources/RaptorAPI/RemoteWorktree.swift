@@ -243,18 +243,20 @@ enum RemoteWorktree {
         if resumePath.isEmpty {
             let agent = try agent(host: host, dir: facts.top, candidates: candidates)
             tree = try createInstant(host: host, facts: facts, names: WorktreeKit.shuffledTaskWords())
-            session = try openAgent(host: host, tree: tree, agent: agent)
+            session = try openAgent(host: host, tree: tree, label: sessionLabel(facts, tree), agent: agent)
         } else {
             let path = try run(host, ["resume", facts.top, resumePath]).trimmingCharacters(in: .newlines)
             guard let registered = facts.worktrees.first(where: { $0.path == path }) else {
                 throw MessageError("retry path is not a registered worktree of this repository: \(resumePath)")
             }
             tree = registered
-            if let existing = try Rex.sessionForDirectory(host, path, label: sessionLabel(tree)) {
+            let label = sessionLabel(facts, tree)
+            // Sessions opened before <repo>-<worktree> names carry the branch.
+            if let existing = try Rex.sessionForDirectory(host, path, labels: [label, tree.branch]) {
                 session = existing
             } else {
                 let agent = try agent(host: host, dir: path, candidates: candidates)
-                session = try openAgent(host: host, tree: tree, agent: agent)
+                session = try openAgent(host: host, tree: tree, label: label, agent: agent)
             }
         }
         if let app {
@@ -278,12 +280,11 @@ enum RemoteWorktree {
         throw MessageError("invalid Git worktree response; inspect \(facts.top) on \(host) before retrying")
     }
 
-    private static func sessionLabel(_ tree: Worktree) -> String {
-        tree.branch.isEmpty ? RaptorPaths.basename(tree.path) : tree.branch
+    static func sessionLabel(_ facts: Facts, _ tree: Worktree) -> String {
+        RaptorPaths.sessionName(main: facts.worktrees.first?.path ?? facts.top, worktree: tree.path, branch: tree.branch)
     }
 
-    private static func openAgent(host: String, tree: Worktree, agent: String) throws -> String {
-        let label = sessionLabel(tree)
+    private static func openAgent(host: String, tree: Worktree, label: String, agent: String) throws -> String {
         let out: String
         do {
             out = try Rex.runOn(host, ["new", label, "-c", tree.path, "--json", "--", agent])

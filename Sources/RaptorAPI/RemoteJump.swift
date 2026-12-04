@@ -107,8 +107,8 @@ extension Handler {
     /// dir, recording the creation through the API-local hostname cache (the Rex
     /// port consults its module-internal cache, which the api tests must not hit).
     func apiCreateSessionOn(_ host: String, _ dir: String) throws -> (id: String, existing: Bool) {
-        let name = RaptorPaths.basename(dir)
-        if let sid = try Rex.sessionForDirectory(host, dir) { return (sid, true) }
+        let name = Rex.sessionName(host, dir)
+        if let sid = try Rex.sessionForDirectory(host, dir, labels: [name]) { return (sid, true) }
         let out = try Rex.runOn(host, ["new", "--json", "-c", dir, name])
         guard let obj = (try? JSONSerialization.jsonObject(with: Data(out.utf8))) as? [String: Any],
             let sid = obj["session_id"] as? String, !sid.isEmpty else {

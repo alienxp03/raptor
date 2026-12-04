@@ -113,8 +113,8 @@ extension RaptorDispatch {
             if ctx.client.isEmpty {
                 throw RexError("no client context")
             }
-            let name = RaptorPaths.basename(dir)
-            var sid = try Rex.sessionForDirectory("", dir) ?? ""
+            let name = Rex.sessionName("", dir)
+            var sid = try Rex.sessionForDirectory("", dir, labels: [name]) ?? ""
             if sid.isEmpty {
                 var args = ["new", "--json", "-c", dir, name]
                 if !launch.isEmpty {

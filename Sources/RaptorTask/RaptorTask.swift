@@ -199,9 +199,10 @@ public extension RaptorTask {
                 throw fail(error)
             }
         }
+        let sessionName = Rex.sessionName("", tree.path)
         let args = (inSession
             ? ["window", "new", "-s", ctx.session, tree.branch, "-c", tree.path, "--json", "--"]
-            : ["new", tree.branch, "-c", tree.path, "--json", "--"]) + command
+            : ["new", sessionName, "-c", tree.path, "--json", "--"]) + command
         var out = ""
         var createErr: (any Error)?
         do {
@@ -217,7 +218,7 @@ public extension RaptorTask {
         result.windowID = window?.windowID
         result.blockID = window?.blockIDs?.first
         if createErr == nil, let sessionID = result.sessionID, !sessionID.isEmpty {
-            Rex.recordLauncherCreation("", sessionID, tree.branch, tree.path)
+            Rex.recordLauncherCreation("", sessionID, inSession ? tree.branch : sessionName, tree.path)
         }
         let destination = OpenResult(path: tree.path, sessionID: result.sessionID, windowID: result.windowID, blockID: result.blockID)
         if pending {
@@ -235,7 +236,7 @@ public extension RaptorTask {
         }
         do {
             if inSession {
-                _ = try taskRexRun(["session", "rename", ctx.session, tree.branch])
+                _ = try taskRexRun(["session", "rename", ctx.session, sessionName])
             }
             try Rex.doAction(client: ctx.client, action: "session.select",
                              kv: ["session_id=" + (result.sessionID ?? ""), "window_id=" + (result.windowID ?? "")])

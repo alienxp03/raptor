@@ -17,6 +17,15 @@ final class PathsTests: XCTestCase {
         XCTAssertEqual(RaptorPaths.homeRelative(""), "")
     }
 
+    func testSessionNameIsRepoDashWorktree() {
+        XCTAssertEqual(RaptorPaths.sessionName(main: "/src/lendtracker", worktree: "/src/lendtracker.gnat", branch: "gnat"), "lendtracker-gnat")
+        XCTAssertEqual(RaptorPaths.sessionName(main: "/src/lendtracker", worktree: "/src/lendtracker/", branch: "main"), "lendtracker-main")
+        XCTAssertEqual(RaptorPaths.sessionName(main: "/src/App", worktree: "/src/App.feat-x", branch: "feat/x"), "app-feat-x")
+        XCTAssertEqual(RaptorPaths.sessionName(main: "/src/app", worktree: "/wt/review", branch: "fix/a b"), "app-review")
+        XCTAssertEqual(RaptorPaths.sessionName(main: "/src/app", worktree: "/src/app", branch: ""), "app-main")
+        XCTAssertEqual(RaptorPaths.sessionName(main: "/src/app.git", worktree: "/src/app.oak", branch: "oak"), "app-oak")
+    }
+
     func testBasenameTrimsTrailingSlash() {
         XCTAssertEqual(RaptorPaths.basename("/a/b/"), "b")
         XCTAssertEqual(RaptorPaths.basename("/a/b"), "b")

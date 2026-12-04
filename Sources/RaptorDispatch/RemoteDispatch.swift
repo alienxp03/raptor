@@ -50,12 +50,13 @@ extension RaptorDispatch {
         let name = RaptorPaths.basename(dir)
         switch target {
         case "session":
-            var sid = try Rex.sessionForDirectory(host, dir) ?? ""
+            let sessionName = Rex.sessionName(host, dir)
+            var sid = try Rex.sessionForDirectory(host, dir, labels: [sessionName]) ?? ""
             if sid.isEmpty {
-                let created = try remoteJSON(host, ["new", "--json", "-c", dir, name] + command)
+                let created = try remoteJSON(host, ["new", "--json", "-c", dir, sessionName] + command)
                 sid = created["session_id"] as? String ?? ""
                 guard !sid.isEmpty else { throw RexError("could not create session for \(dir) on \(host)") }
-                Rex.recordLauncherCreation(host, sid, name, dir)
+                Rex.recordLauncherCreation(host, sid, sessionName, dir)
             }
             result.sessionID = sid
             try select(sid, "")
