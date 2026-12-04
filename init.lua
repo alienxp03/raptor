@@ -337,23 +337,68 @@ function M.setup(options)
 			if args.dir then
 				local target = args.target or "session"
 				local server = remote_server(ctx)
-				local cmd = base_cmd(ctx)
+				local function run(cmd)
+					local r, err = rex.exec(cmd, { timeout = 30 })
+					if r == nil then
+						error(err, 0)
+					end
+					if not r.ok then
+						error("raptor: " .. r.stdout .. r.stderr, 0)
+					end
+					return r
+				end
 				-- A remote pane's IDs belong to its host: open and select there.
 				if server then
-					table.insert(cmd, "-host")
-					table.insert(cmd, server)
+					local cmd = base_cmd(ctx)
+					for _, arg in ipairs({ "-host", server, "direct", target, args.dir }) do table.insert(cmd, arg) end
+					run(cmd)
+					return { target = target, dir = args.dir, server = server }
 				end
-				table.insert(cmd, "direct")
-				table.insert(cmd, target)
-				table.insert(cmd, args.dir)
-				local r, err = rex.exec(cmd, { timeout = 30 })
-				if r == nil then
-					error(err, 0)
+				ctx = resolve_context(ctx)
+				local cmd = base_cmd(ctx)
+				if ctx.client_id == nil or ctx.client_id == "" then
+					-- A new session is only reachable by switching an app; fail
+					-- before creating anything.
+					if target == "session" then
+						error("raptor: cannot identify the app client to open a session", 0)
+					end
+					-- No app to select: tab and pane focus on the server; here
+					-- never switches.
+					for _, arg in ipairs({ "direct", target, args.dir }) do table.insert(cmd, arg) end
+					run(cmd)
+					return { target = target, dir = args.dir }
 				end
-				if not r.ok then
-					error("raptor: " .. r.stdout .. r.stderr, 0)
+				-- The app waits on this action, so a select from the backend's
+				-- nested CLI stalls until Rex's timeout. Open without selecting,
+				-- queue the exact destination here, then acknowledge the queue.
+				for _, arg in ipairs({ "direct", "--no-select", target, args.dir }) do table.insert(cmd, arg) end
+				local ok, plan = pcall(rex.json.decode, run(cmd).stdout)
+				if not ok or type(plan) ~= "table" then
+					error("raptor: invalid direct open reply", 0)
 				end
-				return { target = target, dir = args.dir, server = server }
+				if plan.select then
+					local selection = { session_id = plan.session_id }
+					if plan.window_id then selection.window_id = plan.window_id end
+					local queued, queue_result, queue_err = pcall(rex.client.queue, "session.select", selection)
+					-- Raised errors, an explicit false, or a nil-plus-error reply are
+					-- rejections; no return value at all is success.
+					if not queued or queue_result == false or queue_err ~= nil then
+						local reason = not queued and queue_result or queue_err or "the app rejected the selection"
+						error("raptor: opened " .. tostring(plan.session_id) .. " but could not switch to it: "
+							.. tostring(reason)
+							.. (plan.release and "; setup stays pending, retry to reuse it" or ""), 0)
+					end
+					if plan.finalize then
+						local ack = base_cmd(ctx)
+						table.insert(ack, "direct-queued")
+						if plan.release then table.insert(ack, "--release") end
+						for _, arg in ipairs({ target, args.dir, plan.session_id, plan.window_id or "", plan.block_id or "" }) do
+							table.insert(ack, arg)
+						end
+						run(ack)
+					end
+				end
+				return { target = target, dir = args.dir, session_id = plan.session_id, window_id = plan.window_id }
 			end
 
 			return show_picker(resolve_context(ctx), "dirs")

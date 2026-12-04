@@ -158,7 +158,10 @@ extension Pullrequest {
     /// confirmation. A failed create is reconciled by canonical cwd; labels are
     /// never identities. On failure OpenError carries the full result, like Go's
     /// deferred `result.Error = err.Error()`.
-    public static func open(path: String, target: String, ctx: Ctx, launch: [String] = []) throws -> OpenResult {
+    /// select: false stops after verification with the IDs saved and setup
+    /// unreleased: the caller queues the selection, then calls releaseQueued.
+    public static func open(path: String, target: String, ctx: Ctx, launch: [String] = [],
+                            select: Bool = true) throws -> OpenResult {
         var result = OpenResult(path: path)
         func bail(_ error: any Error) -> OpenError {
             result.error = String(describing: error)
@@ -320,6 +323,10 @@ extension Pullrequest {
             try verifyDestination(result)
         } catch {
             throw bail(error)
+        }
+        if !select {
+            // IDs are already durable; a retry reuses this destination.
+            return result
         }
         do {
             try Rex.doAction(client: ctx.client, action: "session.select",

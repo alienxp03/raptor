@@ -119,7 +119,7 @@ let ctx = Ctx(
 )
 
 guard let command = rest.first else {
-    FileHandle.standardError.write(Data(("usage: raptor [context flags] <init|task|setup|api|direct|last-session|pinned-session|panel|service> [command flags]\n").utf8))
+    FileHandle.standardError.write(Data(("usage: raptor [context flags] <init|task|setup|api|direct|direct-queued|last-session|pinned-session|panel|service> [command flags]\n").utf8))
     exit(2)
 }
 let cfg = RaptorConfig.load()
@@ -203,14 +203,25 @@ case "setup":
         fail(String(describing: error))
     }
 case "direct":
-    guard sub.count >= 2 else {
-        FileHandle.standardError.write(Data(("usage: raptor [-host HOST] direct <target> <dir>\n").utf8))
+    // --no-select (local only): open without selecting the requesting client
+    // and print the selection for the caller to queue (a Rex action whose app
+    // is waiting on it). Without it, direct is unchanged and silent.
+    var directArgs = sub
+    let noSelect = directArgs.first == "--no-select"
+    if noSelect { directArgs.removeFirst() }
+    guard directArgs.count >= 2 else {
+        FileHandle.standardError.write(Data(("usage: raptor [-host HOST] direct [--no-select] <target> <dir>\n").utf8))
         exit(2)
     }
-    let directArgs = sub
     let directHost = Rex.normalizeHost(ctx.host)
+    if noSelect && !directHost.isEmpty {
+        fail("direct --no-select is local only")
+    }
     do {
-        if !directHost.isEmpty {
+        if noSelect {
+            let plan = try RaptorDispatch.dispatchDeferred(target: directArgs[0], dir: directArgs[1], ctx: ctx, cfg: cfg)
+            out(String(decoding: try JSONEncoder().encode(plan), as: UTF8.self))
+        } else if !directHost.isEmpty {
             // The pane is on that host: everything happens there, and the app is
             // switched through that host's server, never by changing local Rex.
             // A new session or tab needs the requesting app (the given client, or
@@ -225,6 +236,29 @@ case "direct":
         } else {
             try RaptorDispatch.dispatch(target: directArgs[0], dir: directArgs[1], ctx: ctx, cfg: cfg)
         }
+    } catch {
+        fail(String(describing: error))
+    }
+case "direct-queued":
+    // Acknowledges that the caller queued `direct --no-select`'s selection for
+    // exactly these IDs ("" when absent). --release revalidates and releases a
+    // pending setup journal; any mismatch leaves setup pending.
+    var queuedArgs = sub
+    let releaseSetup = queuedArgs.first == "--release"
+    if releaseSetup { queuedArgs.removeFirst() }
+    guard queuedArgs.count == 5 else {
+        fail("usage: raptor [context flags] direct-queued [--release] <target> <dir> <session_id> <window_id> <block_id>")
+    }
+    if !Rex.normalizeHost(ctx.host).isEmpty {
+        fail("direct-queued is local only")
+    }
+    func nonEmpty(_ value: String) -> String? { value.isEmpty ? nil : value }
+    do {
+        try RaptorDispatch.confirmQueued(
+            target: queuedArgs[0], dir: queuedArgs[1],
+            result: OpenResult(path: queuedArgs[1], sessionID: nonEmpty(queuedArgs[2]),
+                               windowID: nonEmpty(queuedArgs[3]), blockID: nonEmpty(queuedArgs[4])),
+            ctx: ctx, release: releaseSetup)
     } catch {
         fail(String(describing: error))
     }
@@ -298,6 +332,6 @@ case "last", "last-session":
 case "version":
     out(raptorVersion)
 default:
-    FileHandle.standardError.write(Data(("usage: raptor [context flags] <init|task|setup|api|direct|last-session|pinned-session|panel|serve> [command flags]\n").utf8))
+    FileHandle.standardError.write(Data(("usage: raptor [context flags] <init|task|setup|api|direct|direct-queued|last-session|pinned-session|panel|serve> [command flags]\n").utf8))
     exit(2)
 }

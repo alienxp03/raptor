@@ -120,7 +120,10 @@ extension Pullrequest {
     /// starting another runner. Unknown create results require manual inspection.
     /// Go returned (result, handled, error); failures throw ResumeError carrying
     /// both values.
-    public static func resumeLocal(path: String, target: String, ctx: Ctx) throws -> (result: OpenResult, handled: Bool) {
+    /// select: false with a client returns the verified destination unreleased;
+    /// the caller queues the selection, then calls releaseQueued.
+    public static func resumeLocal(path: String, target: String, ctx: Ctx,
+                                   select: Bool = true) throws -> (result: OpenResult, handled: Bool) {
         func handledFailure(_ result: OpenResult, _ error: any Error) -> ResumeError {
             ResumeError(result: result, handled: true, cause: error)
         }
@@ -143,6 +146,9 @@ extension Pullrequest {
                 try verifyDestination(result)
             } catch {
                 throw handledFailure(result, MessageError("worktree preserved at \(p); inspect existing setup destination: \(error)"))
+            }
+            if !select && !ctx.client.isEmpty {
+                return (result, true)
             }
             if !ctx.client.isEmpty {
                 try Rex.doAction(client: ctx.client, action: "session.select",
@@ -176,5 +182,41 @@ extension Pullrequest {
         s.result = stored
         s.released = released
         try save(p, s)
+    }
+
+    /// ReleaseQueued acknowledges a deferred selection: the caller queued
+    /// session.select for exactly these IDs. It revalidates the instance,
+    /// target, stored IDs and destination before releasing setup. Any mismatch
+    /// leaves setup pending, so a retry reuses the saved destination. Session
+    /// and tab opens record session use only here, after the queue.
+    public static func releaseQueued(path: String, target: String, result: OpenResult, ctx: Ctx) throws {
+        let p = try canonical(path)
+        let unlock = try lock(p, false)
+        defer { unlock() }
+        var s = try load(p)
+        if !validState(p, s) {
+            throw MessageError("worktree instance changed: \(p); setup left pending")
+        }
+        if let stored = s.target, !stored.isEmpty, stored != target {
+            throw MessageError("worktree preserved at \(p); destination was requested as \(stored), not \(target); setup left pending")
+        }
+        let want = [result.sessionID ?? "", result.windowID ?? "", result.blockID ?? ""]
+        let have = [s.result.sessionID ?? "", s.result.windowID ?? "", s.result.blockID ?? ""]
+        if want.contains("") || want != have {
+            throw MessageError("worktree preserved at \(p); queued destination (session \(want[0]), tab \(want[1]), pane \(want[2])) does not match setup (session \(have[0]), tab \(have[1]), pane \(have[2])); setup left pending; retry the open")
+        }
+        var destination = s.result
+        destination.path = p
+        try verifyDestination(destination)
+        if !s.released {
+            s.released = true
+            try save(p, s)
+        }
+        if target == "session" || target == "tab" {
+            if have[0] != ctx.session {
+                try? Rex.recordSessionUse("", ctx.session)
+            }
+            try? Rex.recordSessionUse("", have[0])
+        }
     }
 }
