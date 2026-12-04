@@ -54,10 +54,11 @@ extension Handler {
         cacheMu.unlock()
         var items = cached.items ?? []
         for i in items.indices {
-            items[i].active = items[i].local && items[i].sessionID == origin
+            items[i].active = !origin.isEmpty && items[i].sessionID == origin
         }
+        let originHost = Catalog.launcherOriginHost(items, origin)
         Catalog.orderLauncherSessionsByRecency(&items, ranks)
-        return Catalog.pinLauncherOrigin(items, "")
+        return Catalog.originHostFirst(Catalog.pinLauncherOrigin(items, ""), originHost, keepLead: true)
     }
 
     func addLauncherItems(to result: inout [(String, JS)]) {

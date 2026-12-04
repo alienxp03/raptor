@@ -9,27 +9,30 @@ struct PinChangeTransactionKey: TransactionKey {
 // (2x capture): compact 28pt rows, warm dark surface, amber selection.
 @MainActor
 enum PickerStyle {
-    static let width: CGFloat = 640
+    /// Follows Rex's interface text size; see PickerPalette.scale.
+    static var scale: CGFloat { PickerPalette.scale }
+    static func scaled(_ size: CGFloat) -> CGFloat { size * scale }
+    static var width: CGFloat { 640 * scale }
     static let topInset: CGFloat = 72
-    static let radius: CGFloat = 16
-    static let bodyFontSize: CGFloat = 13
-    static let rowFontSize: CGFloat = 13
-    static let titleFontSize: CGFloat = 14
-    static let controlHeight: CGFloat = 26
-    static let formControlRadius: CGFloat = 10
-    static let horizontalInset: CGFloat = 10
-    static let listInset: CGFloat = 6
+    static var radius: CGFloat { 16 * scale }
+    static var bodyFontSize: CGFloat { 13 * scale }
+    static var rowFontSize: CGFloat { 13 * scale }
+    static var titleFontSize: CGFloat { 14 * scale }
+    static var controlHeight: CGFloat { 26 * scale }
+    static var formControlRadius: CGFloat { 10 * scale }
+    static var horizontalInset: CGFloat { 10 * scale }
+    static var listInset: CGFloat { 6 * scale }
     /// Every dropdown list popover shares one width.
-    static let dropdownWidth: CGFloat = 360
-    static let rowInset: CGFloat = 12
-    static let createHeight: CGFloat = 240
-    static let searchHeight: CGFloat = 40
-    static let searchFieldHeight: CGFloat = 30
-    static let createHeaderHeight: CGFloat = searchHeight
-    static let footerHeight: CGFloat = 34
+    static var dropdownWidth: CGFloat { 360 * scale }
+    static var rowInset: CGFloat { 12 * scale }
+    static var createHeight: CGFloat { 240 * scale }
+    static var searchHeight: CGFloat { 40 * scale }
+    static var searchFieldHeight: CGFloat { 30 * scale }
+    static var createHeaderHeight: CGFloat { searchHeight }
+    static var footerHeight: CGFloat { 34 * scale }
     static let maxVisibleRows = 16
-    static let rowHeight: CGFloat = 32
-    static let unreadIndicatorSize: CGFloat = 5
+    static var rowHeight: CGFloat { 32 * scale }
+    static var unreadIndicatorSize: CGFloat { 5 * scale }
     static let pinReorderDuration = 0.24
     static let pinGlyphDuration = 0.16
     static let sessionRemovalDuration = pinReorderDuration
@@ -44,11 +47,11 @@ enum PickerStyle {
         !reduceMotion && !previous.isEmpty && previous.count == updated.count
             && Set(previous.map(\.id)) == Set(updated.map(\.id))
     }
-    static let agentRowHeight: CGFloat = 32
-    static let agentGroupHeight: CGFloat = 22
-    static let agentGroupSpacing: CGFloat = 8
-    static let worktreeRowHeight: CGFloat = 28
-    static let selectedPathHeight: CGFloat = 32
+    static var agentRowHeight: CGFloat { 32 * scale }
+    static var agentGroupHeight: CGFloat { 22 * scale }
+    static var agentGroupSpacing: CGFloat { 8 * scale }
+    static var worktreeRowHeight: CGFloat { 28 * scale }
+    static var selectedPathHeight: CGFloat { 32 * scale }
 
     // Colors forward to PickerPalette, which the Go backend refreshes with
     // the active Rex theme while the panel is visible.
@@ -105,8 +108,16 @@ enum PickerStyle {
         enabled && !reduceMotion ? .default : .none
     }
 
+    /// Fraction of the window height the picker sits above its center, so it
+    /// lands nearer eye level than the exact middle.
+    static let eyeLevelLift: CGFloat = 0.1
+
+    /// Center the picker horizontally in the invoking window (or screen),
+    /// slightly above its vertical middle. Later content growth keeps the top
+    /// edge pinned (see RaptorApp.resizePanel).
     static func panelFrame(in area: CGRect, height: CGFloat) -> CGRect {
-        CGRect(x: area.midX - width / 2, y: area.maxY - topInset - height,
+        CGRect(x: area.midX - width / 2,
+               y: area.midY + area.height * eyeLevelLift - height / 2,
                width: width, height: height)
     }
 
@@ -167,39 +178,44 @@ enum PickerStyle {
         if deletion.error != nil { content += 52 }
         if (deletion.plan == nil && deletion.phase == .loading) || deletion.phase == .deleting { content += 30 }
         let available = (NSScreen.main?.visibleFrame.height ?? 800) - topInset - 24
-        return min(max(searchHeight + content + 39, 180), max(available, 180))
+        return min(max(searchHeight + (content + 39) * scale, 180), max(available, 180))
     }
 
     @MainActor static func height(for model: PickerModel) -> CGFloat {
         if let deletion = model.sessionDeletion { return deletionHeight(deletion) }
         if model.shortcutsPresented {
             let available = (NSScreen.main?.visibleFrame.height ?? 800) - topInset - 24
-            return min(594, max(available, 180))
+            return min(594 * scale, max(available, 180))
         }
         if model.page == .pr {
             // Status is available once GitHub metadata resolves; progress gets
             // a separate row only while an operation is in flight.
             let state: CGFloat = model.pullRequest?.state?.isEmpty == false ? 24 : 0
-            return 276 + state + (model.prStage == nil ? 0 : 24)
-                + (model.error == nil && model.notice == nil ? 0 : 32)
+            return (276 + state + (model.prStage == nil ? 0 : 24)
+                + (model.error == nil && model.notice == nil ? 0 : 32)) * scale
         }
         if model.page == .create {
             let validation: CGFloat = !model.branch.isEmpty && model.previewReady && model.validationError != nil ? 24 : 0
             // A separate, always-visible agent section: heading and three rows.
             let agent: CGFloat = model.createdPath == nil ? 142 : 0
-            return createHeight + agent + validation + (model.error == nil && model.notice == nil ? 0 : 32)
+            return createHeight + (agent + validation + (model.error == nil && model.notice == nil ? 0 : 32)) * scale
         }
         let rowHeight = model.view == .agents ? Self.agentRowHeight : (model.page == .worktrees ? Self.worktreeRowHeight : Self.rowHeight)
         // Reserve the list footprint before the first backend response arrives.
         let rowCount = model.loading && model.items.isEmpty ? maxVisibleRows : min(max(model.items.count, 2), maxVisibleRows)
         let rows = CGFloat(rowCount)
-        let status: CGFloat = model.error == nil && model.notice == nil ? 0 : 32
+        let status: CGFloat = (model.error == nil && model.notice == nil ? 0 : 32) * scale
         let detail = model.view == .sessions && model.page == .worktrees ? selectedPathHeight : 0
         let wrappedRow = model.view == .sessions && model.page == .worktrees && model.selected.map({ branchLines(for: $0) > 1 }) == true ? rowHeight : 0
         let groupCount = model.view == .agents ? model.agentSections.count : 0
+        let hostHeaders = model.listHeaders
+        // Folder headers follow other rows, so each carries its top spacing
+        // unless it opens the list.
+        let hostSpacing = hostHeaders.count - (model.items.first.map { hostHeaders[$0.id] != nil } == true ? 1 : 0)
         let groups = CGFloat(groupCount) * agentGroupHeight + CGFloat(max(groupCount - 1, 0)) * agentGroupSpacing
+            + CGFloat(hostHeaders.count) * agentGroupHeight + CGFloat(hostSpacing) * agentGroupSpacing
         let content = searchHeight + rows * rowHeight + groups + wrappedRow
-            + 8 + detail + footerHeight + status
+            + 8 * scale + detail + footerHeight + status
         let available = (NSScreen.main?.visibleFrame.height ?? 800) - topInset - 24
         return min(content, max(available, 180))
     }

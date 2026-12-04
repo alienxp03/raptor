@@ -56,6 +56,7 @@ cached_swiftc RexReceiptChecks \
 if [[ ${1:-} == --receipts-only ]]; then
   exit 0
 fi
+bash "$SCRIPT_ROOT/scripts/test-plugin.sh"
 host_sources=("$SCRIPT_ROOT"/Sources/raptor/Host/*.swift)
 [[ -f ${host_sources[0]} ]] || fail 'Host sources are not ready: Sources/raptor/Host/*.swift'
 # Native checks run against the bare host sources; the resh model has no app
@@ -90,19 +91,15 @@ cp "$work/TransportFixture" "$fixture/raptor"
     "$fixture/raptor")
 theme_app="$work/Rex.app"
 theme_resources="$theme_app/Contents/Resources/SuperUI_SuperDesignTokens.bundle/Contents/Resources"
-mkdir -p "$theme_resources" "$work/theme-bin"
-cat > "$work/theme-bin/defaults" <<'SH'
-#!/bin/sh
-[ "$1" = export ] || exit 1
-cat <<'PLIST'
+mkdir -p "$theme_resources"
+# The backend reads Rex's preference domain in-process; this plist stands in.
+cat > "$work/rex-prefs.plist" <<'PLIST'
 <plist version="1.0"><dict>
 <key>Workspace.appearance</key><string>dark</string>
 <key>Workspace.interfaceStyle</key><string>blendTheme</string>
 <key>Workspace.darkThemeID</key><string>wire-forest</string>
 </dict></plist>
 PLIST
-SH
-chmod +x "$work/theme-bin/defaults"
 cat > "$theme_resources/themes.json" <<'JSON'
 [{"id":"wire-forest","name":"Wire Forest","source":{
 "background":"#102030","foreground":"#e0e0e0","cursor":"#aabbcc",
@@ -116,7 +113,7 @@ cat > "$theme_resources/themes.json" <<'JSON'
 "controlOnOverlay":{"colorSpace":"display-p3","red":0.3,"green":0.3,"blue":0.3,"alpha":1}
 }}]
 JSON
-PATH="$work/theme-bin:$PATH" RAPTOR_REX_APP="$theme_app" RAPTOR_THEME= \
+RAPTOR_REX_PREFS="$work/rex-prefs.plist" RAPTOR_REX_APP="$theme_app" RAPTOR_THEME= \
   "$fixture/NativeChecks" --theme-integration
 cached_swiftc PathDisplayChecks \
   "$SCRIPT_ROOT/Sources/raptor/Host/PathDisplay.swift" \

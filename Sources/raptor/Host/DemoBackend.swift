@@ -146,7 +146,7 @@ actor DemoBackend: BackendClient {
                 text("query").isEmpty || $0.path.localizedCaseInsensitiveContains(text("query")) || ($0.branch ?? "").localizedCaseInsensitiveContains(text("query"))
             }, targets: targets, target: "session", repo: repo, destinationRoot: "/Users/demo/Projects/orbit-web-worktrees", needsRepo: false,
             branches: branches, baseBranch: "main", suggestedBranch: "amber-falcon",
-            agent: "pi", agentModel: "glm-5.3", agentReasoning: "high", agents: ["pi", "codex"])
+            agent: "pi", agentModel: "glm-5.3", agentReasoning: "high", agents: ["pi", "claude", "codex"])
         case "agents.catalog":
             let agent = text("agent")
             let models: [AgentModelPayload]

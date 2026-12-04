@@ -1,6 +1,6 @@
 import Foundation
 
-/// One launchable model of an agent CLI (Pi or Codex). Reasoning levels are
+/// One launchable model of an agent CLI (Pi, Claude, or Codex). Reasoning levels are
 /// reported by the tool itself; never inferred from the model name.
 public struct AgentModel: Codable, Equatable, Sendable {
     /// Launch identifier (Pi: model id without provider; Codex: `model` field).
@@ -93,9 +93,24 @@ public enum AgentLaunch {
                 args += ["-c", "model_reasoning_effort=\"\(effort)\""]
             }
             return args
+        case "claude":
+            // The catalog's "default" entry keeps Claude Code's own model choice.
+            var args = model == ClaudeModels.defaultModelID ? [] : ["--model", model]
+            if let effort = reasoningArgument(reasoning) {
+                args += ["--effort", effort]
+            }
+            return args
         default:
             return nil
         }
+    }
+
+    /// The full launch command: the agent executable, then its arguments.
+    /// `nil` means "do not launch", as for `arguments`.
+    public static func command(
+        agent: String, provider: String, model: String, reasoning: String
+    ) -> [String]? {
+        arguments(agent: agent, provider: provider, model: model, reasoning: reasoning).map { [agent] + $0 }
     }
 
     /// Maps the UI reasoning choice; "default" and unknown values mean no flag.

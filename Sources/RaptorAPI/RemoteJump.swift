@@ -20,7 +20,13 @@ extension Handler {
         if host.isEmpty || host == Rex.localHostLabel {
             return try Rex.jump(entry, clientID)
         }
-        let client = Rex.appClientOn(host, apiClientLabel(clientID))
+        let label = cachedClientLabel(clientID)
+        // Fast path: the host's long-lived channel, with the app client cached.
+        if Rex.selectViaChannel(host: host, clientLabel: label,
+                                sessionID: entry.sessionID, windowID: entry.kind == "window" ? entry.id : "") {
+            return
+        }
+        let client = Rex.appClientOn(host, label)
         if !client.isEmpty {
             do {
                 if entry.kind == "window" {
@@ -74,6 +80,25 @@ extension Handler {
     /// Rex.ClientLabel port: resolves a unique app label on the local server with
     /// ONE client.list fetch (the Rex port re-fetches, doubling the rex call).
     /// A label is only a cross-host routing hint, not device identity.
+    private static let labelLock = NSLock()
+    nonisolated(unsafe) private static var clientLabels: [String: String] = [:]
+
+    /// apiClientLabel, remembered per client ID: a connection keeps its label
+    /// for practical purposes, and the CLI lookup costs a process per jump.
+    func cachedClientLabel(_ clientID: String) -> String {
+        Handler.labelLock.lock()
+        let cached = Handler.clientLabels[clientID]
+        Handler.labelLock.unlock()
+        if let cached { return cached }
+        let label = apiClientLabel(clientID)
+        if !label.isEmpty {
+            Handler.labelLock.lock()
+            Handler.clientLabels[clientID] = label
+            Handler.labelLock.unlock()
+        }
+        return label
+    }
+
     func apiClientLabel(_ clientID: String) -> String {
         var id = clientID
         if !id.hasPrefix("client:") {
@@ -135,19 +160,12 @@ extension Handler {
         return id
     }
 
-    /// Rex.CreateSessionOn port: reuses a host session by label or creates one at
+    /// Rex.CreateSessionOn port: reuses a host session at the requested directory or creates one at
     /// dir, recording the creation through the API-local hostname cache (the Rex
     /// port consults its module-internal cache, which the api tests must not hit).
     func apiCreateSessionOn(_ host: String, _ dir: String) throws -> (id: String, existing: Bool) {
         let name = RaptorPaths.basename(dir)
-        if let out = try? Rex.runOn(host, "ls", "--json"),
-            let obj = (try? JSONSerialization.jsonObject(with: Data(out.utf8))) as? [String: Any] {
-            for session in obj["sessions"] as? [[String: Any]] ?? []
-            where session["label"] as? String == name {
-                let sid = session["session_id"] as? String ?? ""
-                return (sid, true)
-            }
-        }
+        if let sid = try Rex.sessionForDirectory(host, dir) { return (sid, true) }
         let out = try Rex.runOn(host, ["new", "--json", "-c", dir, name])
         guard let obj = (try? JSONSerialization.jsonObject(with: Data(out.utf8))) as? [String: Any],
             let sid = obj["session_id"] as? String, !sid.isEmpty else {

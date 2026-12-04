@@ -6,7 +6,7 @@ import RaptorRex
 import RaptorWorktree
 
 /// Namespace for the ported internal/task package: the noninteractive
-/// new-worktree → session → fresh Pi flow shared by the CLI and Rex action.
+/// new-worktree → session → fresh agent (Pi, Claude, or Codex) flow shared by the CLI and Rex action.
 public enum RaptorTask {}
 
 /// Start outcome. Session, window, and block IDs are
@@ -98,9 +98,10 @@ public extension RaptorTask {
         if ctx.client.isEmpty {
             throw fail(MessageError("no app client context; target the Rex app with -C"))
         }
-        guard let pi = lookPath("pi") else {
-            throw fail(MessageError("pi executable not found; install Pi on this host before creating a task"))
+        guard let agent = instantAgent(cfg) else {
+            throw fail(missingAgentError(cfg))
         }
+        let title = agentTitle(agent.name)
         let repo: String
         do {
             repo = try Catalog.resolveRepo(ctx, explicitRepo)
@@ -165,7 +166,7 @@ public extension RaptorTask {
         } catch {
             throw fail(error)
         }
-        var command = [pi]
+        var command = [agent.path]
         if pending {
             var prior = OpenResult()
             var resumed = false
@@ -193,7 +194,7 @@ public extension RaptorTask {
                 return result
             }
             do {
-                command = try Pullrequest.localStartup(path: tree.path, target: "task", after: pi)
+                command = try Pullrequest.localStartup(path: tree.path, target: "task", after: agent.path)
             } catch {
                 throw fail(error)
             }
@@ -227,7 +228,7 @@ public extension RaptorTask {
             }
         }
         if let err = createErr {
-            throw fail(MessageError("worktree preserved at \(tree.path) (\(tree.branch)); could not open Pi session: \(err); retry with task --resume PATH"))
+            throw fail(MessageError("worktree preserved at \(tree.path) (\(tree.branch)); could not open \(title) session: \(err); retry with task --resume PATH"))
         }
         if window == nil || (result.sessionID ?? "").isEmpty || (result.windowID ?? "").isEmpty || (pending && (result.blockID ?? "").isEmpty) {
             throw fail(MessageError("worktree preserved at \(tree.path); session creation response was invalid; inspect the session before retrying"))
@@ -239,7 +240,7 @@ public extension RaptorTask {
             try Rex.doAction(client: ctx.client, action: "session.select",
                              kv: ["session_id=" + (result.sessionID ?? ""), "window_id=" + (result.windowID ?? "")])
         } catch {
-            throw fail(MessageError("Pi session \(result.sessionID ?? "") and worktree \(tree.path) were created, but switching the app failed: \(error); select that session instead of creating another task"))
+            throw fail(MessageError("\(title) session \(result.sessionID ?? "") and worktree \(tree.path) were created, but switching the app failed: \(error); select that session instead of creating another task"))
         }
         if pending {
             do {

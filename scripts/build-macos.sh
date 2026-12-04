@@ -25,6 +25,7 @@ need swift
 [[ -f $SCRIPT_ROOT/init.lua ]] || fail 'Missing root init.lua'
 output_directory
 mkdir -p "$DIST_DIR"
+mkdir -p "$SCRIPT_ROOT/aux"
 work=$(mktemp -d "$SCRIPT_ROOT/aux/macos-build.XXXXXX")
 version_source="$SCRIPT_ROOT/Sources/raptor/VersionGenerated.swift"
 [[ -f $version_source ]] || fail 'Missing generated version source.'
@@ -55,4 +56,5 @@ else
   cp "$work/raptor-$ARCH" "$DIST_DIR/raptor"
 fi
 cp "$SCRIPT_ROOT/init.lua" "$DIST_DIR/init.lua"
+install -m 0755 "$SCRIPT_ROOT/raptor-worktrees.sh" "$DIST_DIR/raptor-worktrees.sh"
 printf 'Built: %s (%s)\n' "$DIST_DIR/raptor" "$ARCH"

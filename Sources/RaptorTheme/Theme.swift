@@ -75,6 +75,9 @@ public struct Theme: Codable, Equatable {
     public var ansi: [String]
     public var interfaceStyle: String
     public var ui: UIPalette?
+    /// Rex's interface text size in points (Workspace.sidebarTextPointSize);
+    /// the native picker scales its text and metrics to match. Nil when unset.
+    public var textSize: Double?
 
     public init(
         name: String,
@@ -88,7 +91,8 @@ public struct Theme: Codable, Equatable {
         accent: String,
         ansi: [String],
         interfaceStyle: String = "",
-        ui: UIPalette? = nil
+        ui: UIPalette? = nil,
+        textSize: Double? = nil
     ) {
         self.name = name
         self.isDark = isDark
@@ -102,11 +106,12 @@ public struct Theme: Codable, Equatable {
         self.ansi = ansi
         self.interfaceStyle = interfaceStyle
         self.ui = ui
+        self.textSize = textSize
     }
 
     enum CodingKeys: String, CodingKey {
         case name, isDark, background, foreground, cursor, selection
-        case selectionForeground, surface, accent, ansi, interfaceStyle, ui
+        case selectionForeground, surface, accent, ansi, interfaceStyle, ui, textSize
     }
 
     public init(from decoder: Decoder) throws {
@@ -123,6 +128,7 @@ public struct Theme: Codable, Equatable {
         ansi = try c.decode([String].self, forKey: .ansi)
         interfaceStyle = try c.decodeIfPresent(String.self, forKey: .interfaceStyle) ?? ""
         ui = try c.decodeIfPresent(UIPalette.self, forKey: .ui)
+        textSize = try c.decodeIfPresent(Double.self, forKey: .textSize)
     }
 
     public func encode(to encoder: Encoder) throws {
@@ -142,6 +148,7 @@ public struct Theme: Codable, Equatable {
             try c.encode(interfaceStyle, forKey: .interfaceStyle)
         }
         try c.encodeIfPresent(ui, forKey: .ui)
+        try c.encodeIfPresent(textSize, forKey: .textSize)
     }
 }
 

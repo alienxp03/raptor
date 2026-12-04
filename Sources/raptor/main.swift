@@ -87,6 +87,7 @@ func out(_ message: String) {
 func fixPath() {
     let extra = [
         RaptorPaths.home() + "/.local/share/mise/shims",
+        RaptorPaths.home() + "/.local/bin",
         "/opt/homebrew/bin",
         "/usr/local/bin",
         "/usr/bin",
@@ -103,20 +104,24 @@ func fixPath() {
 let argv = Array(CommandLine.arguments.dropFirst())
 
 // Rex passes context as flags on every subcommand.
-let (globals, _, rest) = Flags.parse(argv, valueFlags: ["session", "block", "client", "title"])
+let (globals, _, rest) = Flags.parse(argv, valueFlags: ["session", "block", "client", "title", "host"])
+// Before any rex lookup: the Rex server launches us with a minimal PATH.
+fixPath()
 let env = ProcessInfo.processInfo.environment
+let ctxBlock = globals["block"] ?? env["REX_BLOCK"] ?? ""
 let ctx = Ctx(
-    session: globals["session"] ?? env["REX_SESSION"] ?? "",
-    block: globals["block"] ?? env["REX_BLOCK"] ?? "",
+    // Panes no longer export REX_SESSION; fall back to the pane's own session.
+    session: globals["session"] ?? env["REX_SESSION"].flatMap { $0.isEmpty ? nil : $0 } ?? Rex.sessionOfBlock(ctxBlock),
+    block: ctxBlock,
     client: globals["client"] ?? "",
-    title: globals["title"] ?? ""
+    title: globals["title"] ?? "",
+    host: globals["host"] ?? ""
 )
 
 guard let command = rest.first else {
     FileHandle.standardError.write(Data(("usage: raptor [context flags] <init|task|setup|api|direct|last-session|pinned-session|panel|service> [command flags]\n").utf8))
     exit(2)
 }
-fixPath()
 let cfg = RaptorConfig.load()
 let sub = Array(rest.dropFirst())
 
@@ -155,14 +160,15 @@ case "api":
         }
     }
 case "task":
-    let (values, bools, _) = Flags.parse(sub, valueFlags: ["repo", "resume"], boolFlags: ["finish-in-session"])
+    let (values, bools, _) = Flags.parse(sub, valueFlags: ["repo", "resume"], boolFlags: ["finish-in-session", "no-select"])
     do {
         let result: TaskResult
         if bools.contains("finish-in-session") {
             result = try RaptorTask.start(ctx: ctx, cfg: cfg, explicitRepo: values["repo"] ?? "", resumePath: values["resume"] ?? "", inSession: true)
         } else {
             result = try RaptorTask.launch(ctx: ctx, cfg: cfg, explicitRepo: values["repo"] ?? "", resumePath: values["resume"] ?? "",
-                                           executable: URL(fileURLWithPath: CommandLine.arguments[0]).standardizedFileURL.path)
+                                           executable: URL(fileURLWithPath: CommandLine.arguments[0]).standardizedFileURL.path,
+                                           select: !bools.contains("no-select"))
         }
         let data = try JSONEncoder().encode(result)
         FileHandle.standardOutput.write(data)
@@ -204,7 +210,7 @@ case "init":
         out("Rex config: \(target)\(created ? " (created)" : " (managed block updated)")")
         out("Bindings: shift+cmd+o opens Raptor; shift+cmd+c opens Checkout pull request;")
         out("shift+cmd+n opens the worktree form;")
-        out("ctrl+shift+n starts an instant agent worktree (pi).")
+        out("cmd+opt+n starts an instant agent worktree (default agent: Pi, Claude, or Codex).")
         out("ctrl+cmd+1..9 jumps directly to pinned session slots.")
         out("Finish with: rex config reload")
     } catch {
@@ -218,7 +224,7 @@ case "serve":
     guard Panel.claimHost() else { exit(0) }
     MainActor.assumeIsolated { HostMain.run() }
 case "panel":
-    let (values, _, _) = Flags.parse(sub, valueFlags: ["mode", "repo", "open-animation"])
+    let (values, _, _) = Flags.parse(sub, valueFlags: ["mode", "repo", "host", "open-animation"])
     let req = RaptorPanel.Request(
         action: "open",
         mode: values["mode"] ?? "dirs",
@@ -227,6 +233,7 @@ case "panel":
         client: ctx.client,
         title: ctx.title,
         repo: values["repo"] ?? "",
+        host: values["host"] ?? "",
         openAnimation: values["open-animation"] != "false"
     )
     do {

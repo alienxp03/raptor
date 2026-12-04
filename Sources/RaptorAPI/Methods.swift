@@ -29,6 +29,7 @@ extension Handler {
     /// change type validation for the selected method.
     func call(_ cancel: CancelToken, _ method: String, _ params: [UInt8]) -> (MethodResult?, Error?) {
         let ctx = ctxSnapshot()
+        let cfg = self.cfg
         switch method {
         case "activity.receiptsChanged":
             // Client preference changes do not invalidate native status snapshots.
@@ -55,17 +56,18 @@ extension Handler {
             } catch {
                 return (nil, error)
             }
-            let session: String, block: String, client: String, title: String
+            let session: String, block: String, client: String, title: String, host: String
             do {
                 session = try Params.string(obj, "session")
                 block = try Params.string(obj, "block")
                 client = try Params.string(obj, "client")
                 title = try Params.string(obj, "title")
+                host = try worktreeHost(obj)
             } catch {
                 return (nil, error)
             }
             cacheMu.lock()
-            self.ctx = Ctx(session: session, block: block, client: client, title: title)
+            self.ctx = Ctx(session: session, block: block, client: client, title: title, host: host)
             presentation += 1
             if revalidating {
                 refreshPending = true
@@ -172,9 +174,10 @@ extension Handler {
             } catch {
                 return (nil, error)
             }
-            let query: String
+            let query: String, hostFilter: String
             do {
                 query = try Params.string(obj, "query")
+                hostFilter = try Params.string(obj, "host")
             } catch {
                 return (nil, error)
             }
@@ -199,9 +202,11 @@ extension Handler {
             let origin = self.ctx.session
             let ranks = self.ranks
             cacheMu.unlock()
+            // Session IDs are unique across hosts, so a remote origin matches too.
             for i in items.indices {
-                items[i].active = items[i].local && items[i].sessionID == origin
+                items[i].active = !origin.isEmpty && items[i].sessionID == origin
             }
+            let originHost = Catalog.launcherOriginHost(items, origin)
             Catalog.orderLauncherSessionsByRecency(&items, ranks)
             if query.isEmpty {
                 // Full IDs were compared above. An empty origin prevents catalog's
@@ -209,6 +214,15 @@ extension Handler {
                 items = Catalog.pinLauncherOrigin(items, "")
             }
             items = Catalog.filterLauncherItems(items, query, "")
+            items = Catalog.originHostFirst(items, originHost, keepLead: query.isEmpty)
+            items = Catalog.filterLauncherHost(items, hostFilter)
+            if query.isEmpty && hostFilter.isEmpty {
+                // Unfiltered: the most recent sessions, then each machine's top
+                // folders under its own header. Search and a chosen machine
+                // still reach every row.
+                items = Catalog.capLauncherRows(items, sessions: Handler.launcherRecentSessions,
+                                                foldersPerHost: Handler.launcherFoldersPerHost)
+            }
             return (
                 .sessions(
                     selectedID: Catalog.preferredLauncherID(items, query), items: items,
@@ -216,11 +230,16 @@ extension Handler {
                 nil
             )
         case "sessions.jump":
-            return runSessionAction(params) { p, entry in
+            let jumped = runSessionAction(params) { p, entry in
                 let host = Rex.apiNormalizeHost(entry.host)
                 try apiJumpOnHost(host, entry, ctx.client)
                 return .empty
             }
+            if let error = jumped.1, String(describing: error).contains("not found") {
+                // The row outlived its session. Re-list so the list drops it.
+                refreshSessionRows()
+            }
+            return jumped
         case "sessions.create":
             let obj: JSONValue
             do {
@@ -267,14 +286,13 @@ extension Handler {
             return sessionDeletion(method, params)
         case "sessions.close":
             return runSessionAction(params) { p, entry in
-                if entry.kind == "session" && (entry.host.isEmpty || entry.host == Rex.localHostLabel)
-                    && entry.sessionID == ctx.session {
-                    throw MessageError("refusing to close the session this picker opened from")
-                }
                 let host = Rex.apiNormalizeHost(entry.host)
                 if entry.kind == "session" {
-                    try Rex.closeSession(host, entry.sessionID)
-                    recordDeletedResources(host, entry.sessionID, "", sessionClosed: true)
+                    let sid = entry.sessionID.hasPrefix("session:") ? entry.sessionID : Catalog.resolveHostTarget(host, "session", entry.sessionID)
+                    guard !sid.isEmpty else { throw MessageError("Cannot resolve the session to close") }
+                    try validatePickerOrigin(sid, operation: "close")
+                    try Rex.closeSession(host, sid)
+                    recordDeletedResources(host, sid, "", sessionClosed: true)
                 } else {
                     try Rex.closeWindow(host, entry.sessionID, entry.id)
                 }
@@ -332,14 +350,33 @@ extension Handler {
             } catch {
                 return (nil, error)
             }
-            let repoParam: String, query: String
+            let repoParam: String, query: String, remoteHost: String
             do {
                 repoParam = try Params.string(obj, "repo")
                 query = try Params.string(obj, "query")
+                remoteHost = try worktreeHost(obj)
             } catch {
                 return (nil, error)
             }
-            let ctxValue = Ctx(session: ctx.session, block: ctx.block, client: ctx.client, title: ctx.title)
+            if !remoteHost.isEmpty {
+                // A remote pane's repository: the form metadata comes from git on that host.
+                guard method == "worktrees.form" else { return (nil, MessageError("worktree lists are local only")) }
+                do {
+                    let (repo, info) = try RemoteWorktree.form(host: remoteHost, dir: repoParam)
+                    return (
+                        .tree(
+                            destinationRoot: "", repo: repo, needsRepo: false, items: [], branches: info.branches,
+                            baseBranch: info.baseBranch, suggestedBranch: info.suggestedBranch,
+                            targets: targets(), target: cfg.enter,
+                            agent: cfg.agent, agentModel: cfg.agentModel, agentReasoning: cfg.agentReasoning,
+                            agentChoices: cfg.agentChoices()),
+                        nil
+                    )
+                } catch {
+                    return (nil, error)
+                }
+            }
+            let ctxValue = ctx
             let repo: String
             do {
                 repo = try Catalog.resolveRepo(ctxValue, repoParam)
@@ -380,14 +417,23 @@ extension Handler {
             } catch {
                 return (nil, error)
             }
-            let repoParam: String, query: String
+            let repoParam: String, query: String, remoteHost: String
             do {
                 repoParam = try Params.string(obj, "repo")
                 query = try Params.string(obj, "query")
+                remoteHost = try worktreeHost(obj)
             } catch {
                 return (nil, error)
             }
-            let ctxValue = Ctx(session: ctx.session, block: ctx.block, client: ctx.client, title: ctx.title)
+            if !remoteHost.isEmpty {
+                do {
+                    let branches = try RemoteWorktree.branches(host: remoteHost, dir: repoParam)
+                    return (.branches(items: Catalog.filterBranches(branches, query)), nil)
+                } catch {
+                    return (nil, error)
+                }
+            }
+            let ctxValue = ctx
             let repo: String
             do {
                 repo = try Catalog.resolveRepo(ctxValue, repoParam)
@@ -443,7 +489,7 @@ extension Handler {
                 return (nil, error)
             }
             do {
-                try RaptorConfig.saveAgent(agent: agent, model: model, reasoning: reasoning)
+                try saveAgentDefaults(agent: agent, model: model, reasoning: reasoning)
             } catch {
                 return (nil, error)
             }
@@ -456,16 +502,34 @@ extension Handler {
             } catch {
                 return (nil, error)
             }
-            let repoParam: String, branch: String, base: String, pathParam: String
+            let repoParam: String, branch: String, base: String, pathParam: String, remoteHost: String
             do {
                 repoParam = try Params.string(obj, "repo")
                 branch = try Params.string(obj, "branch")
                 base = try Params.string(obj, "base")
                 pathParam = try Params.string(obj, "path")
+                remoteHost = try worktreeHost(obj)
             } catch {
                 return (nil, error)
             }
-            let ctxValue = Ctx(session: ctx.session, block: ctx.block, client: ctx.client, title: ctx.title)
+            if !remoteHost.isEmpty {
+                if repoParam.isEmpty { return (nil, MessageError("choose a repository")) }
+                do {
+                    switch method {
+                    case "worktrees.preview":
+                        let preview = try RemoteWorktree.preview(host: remoteHost, dir: repoParam, branch: branch, base: base)
+                        return (.preview(path: preview.path, validationError: preview.error), nil)
+                    case "worktrees.remove":
+                        try RemoteWorktree.remove(host: remoteHost, dir: repoParam, path: pathParam)
+                        return (.empty, nil)
+                    default:
+                        return (.path(try RemoteWorktree.create(host: remoteHost, dir: repoParam, branch: branch, base: base)), nil)
+                    }
+                } catch {
+                    return (nil, error)
+                }
+            }
+            let ctxValue = ctx
             let repo: String
             do {
                 repo = try Catalog.resolveRepo(ctxValue, repoParam)
@@ -573,14 +637,43 @@ extension Handler {
             let agent = optionalString("agent")
             let launch = agent.isEmpty || agent == "none"
                 ? []
-                : AgentLaunch.arguments(
+                : AgentLaunch.command(
                     agent: agent, provider: optionalString("agent_provider"),
                     model: optionalString("agent_model"), reasoning: optionalString("agent_reasoning")) ?? []
-            let ctxValue = Ctx(session: ctx.session, block: ctx.block, client: ctx.client, title: ctx.title)
+            let ctxValue = ctx
+            let remoteHost: String
+            do {
+                remoteHost = try worktreeHost(obj)
+            } catch {
+                return (nil, error)
+            }
             let result: OpenResult
             let dispatchError: Error?
             do {
-                result = try RaptorDispatch.dispatchResult(target: target, dir: path, ctx: ctxValue, cfg: cfg, launch: launch)
+                if target != "session", remoteHost != Rex.apiNormalizeHost(ctx.host) {
+                    throw MessageError("This target needs a pane on the same host as the directory. Choose Session to open it on another host.")
+                }
+                let session = optionalString("resume_session")
+                if !session.isEmpty {
+                    let previous = optionalString("resume_target")
+                    guard !remoteHost.isEmpty, previous == target else {
+                        throw MessageError("Select the original host and \(RaptorDispatch.targetLabel(previous)) target to reopen the existing destination.")
+                    }
+                }
+                if !remoteHost.isEmpty {
+                    let resume = session.isEmpty ? nil : OpenResult(path: path, sessionID: session,
+                        windowID: optionalString("resume_window"), blockID: optionalString("resume_block"))
+                    result = try RaptorDispatch.dispatchRemote(
+                        host: remoteHost, target: target, dir: path, ctx: ctxValue, launch: launch, resume: resume
+                    ) { sessionID, windowID in
+                        let entry = windowID.isEmpty
+                            ? SessionEntry(kind: "session", id: sessionID, sessionID: sessionID, host: remoteHost)
+                            : SessionEntry(kind: "window", id: windowID, sessionID: sessionID, host: remoteHost)
+                        try self.apiJumpOnHost(remoteHost, entry, ctxValue.client)
+                    }
+                } else {
+                    result = try RaptorDispatch.dispatchResult(target: target, dir: path, ctx: ctxValue, cfg: cfg, launch: launch)
+                }
                 dispatchError = nil
             } catch let error as DispatchError {
                 result = error.result
@@ -596,6 +689,11 @@ extension Handler {
         default:
             return (nil, MessageError("unknown method \"" + method + "\""))
         }
+    }
+
+    /// The remote Rex host a worktree request targets; empty for this Mac.
+    func worktreeHost(_ obj: JSONValue) throws -> String {
+        Rex.apiNormalizeHost(try Params.string(obj, "host").trimmingCharacters(in: .whitespaces))
     }
 
     func describe(_ error: Error?) -> String {

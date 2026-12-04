@@ -3,7 +3,7 @@ import Foundation
 import RaptorExecx
 import RaptorPaths
 
-/// Discovers and caches Pi/Codex model catalogs. Discovery runs a short-lived
+/// Discovers and caches Pi/Codex model catalogs (Claude's is static). Discovery runs a short-lived
 /// subprocess against the installed CLIs; results cache under
 /// ~/Library/Caches/raptor/agent-catalog-v1.json keyed by agent. Cache keys
 /// include the tool path so CLI upgrades invalidate; stale entries survive
@@ -115,6 +115,8 @@ public enum AgentCatalogStore {
             catalog = PiModels.discover(piPath: toolPath, cwd: cwd)
         case "codex":
             catalog = await CodexModels.discover(codexPath: toolPath)
+        case "claude":
+            return ClaudeModels.catalog()
         default:
             return AgentCatalog(agent: agent, models: [], warning: "unknown agent: " + agent)
         }

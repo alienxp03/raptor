@@ -460,16 +460,34 @@ public extension Rex {
         return message
     }
 
-    /// CreateSessionOn reuses a host session by label or creates one at dir, then
-    /// returns the session id. The bool reports whether an existing session matched.
+    /// A label only narrows the search. Selecting a session opens its active
+    /// window, so check the actual directory of that window's focused pane.
+    static func sessionForDirectory(_ host: String, _ dir: String) throws -> String? {
+        let name = RaptorPaths.basename(dir)
+        let listing = try runOn(host, "ls", "--json")
+        guard let sessions = decodeJSON(SessionsResponse.self, from: Data(listing.utf8))?.sessions else {
+            throw RexError("could not read Rex session list")
+        }
+        func directoryKey(_ path: String) -> String {
+            if host.isEmpty || host == localHostLabel {
+                return URL(fileURLWithPath: path).resolvingSymlinksInPath().standardizedFileURL.path
+            }
+            return path.count > 1 && path.hasSuffix("/") ? String(path.dropLast()) : path
+        }
+        let requested = directoryKey(dir)
+        for session in sessions where session.label == name && !session.sessionID.isEmpty {
+            guard let windows = try? hostWindows(host, session.sessionID),
+                  let window = windows.first(where: \.active) ?? (windows.count == 1 ? windows[0] : nil),
+                  !window.focusedBlockID.isEmpty else { continue }
+            let cwd = blockCwdInSession(session.sessionID, window.focusedBlockID, host: host)
+            if cwd.hasPrefix("/"), directoryKey(cwd) == requested { return session.sessionID }
+        }
+        return nil
+    }
+
     static func createSessionOn(_ host: String, _ dir: String) throws -> (id: String, existing: Bool) {
         let name = RaptorPaths.basename(dir)
-        if let out = try? runOn(host, "ls", "--json"),
-           let data = decodeJSON(SessionsResponse.self, from: Data(out.utf8)) {
-            for session in data.sessions ?? [] where session.label == name {
-                return (session.sessionID, true)
-            }
-        }
+        if let sid = try sessionForDirectory(host, dir) { return (sid, true) }
         let out = try runOn(host, "new", "--json", "-c", dir, name)
         struct CreateResult: Decodable {
             var sessionID: String?
@@ -566,7 +584,8 @@ extension Rex {
             throw RexError("could not parse the window list for \(sessionID)")
         }
         return view.windows.map {
-            APIWindow(windowID: $0.windowID, label: $0.label, focusedBlockID: $0.focusedBlockID)
+            APIWindow(windowID: $0.windowID, label: $0.label, focusedBlockID: $0.focusedBlockID,
+                      active: $0.windowID == view.activeWindowID)
         }
     }
 }

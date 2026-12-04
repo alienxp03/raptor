@@ -388,6 +388,56 @@ extension Handler {
         return (items, hosts)
     }
 
+    /// requestRefreshIfOlder starts a full scan unless the last one began recently.
+    func requestRefreshIfOlder(than interval: TimeInterval) {
+        cacheMu.lock()
+        let started = launcher.scanStarted
+        let loaded = launcherLoaded
+        cacheMu.unlock()
+        if !loaded || Date().timeIntervalSince(started) >= interval {
+            requestRefresh()
+        }
+    }
+
+    /// refreshSessionRows re-lists sessions on every host (a fast call per host)
+    /// and splices them in front of the cached folder rows, then notifies the
+    /// picker. Full scans also re-read folders, which takes seconds over SSH.
+    func refreshSessionRows() {
+        cacheMu.lock()
+        guard launcherLoaded, !sessionRowsRefreshing else {
+            cacheMu.unlock()
+            return
+        }
+        sessionRowsRefreshing = true
+        let agents = activityLoaded ? activityAgents : nil
+        cacheMu.unlock()
+        DispatchQueue.global().async { [weak self] in
+            // Base snapshots do not depend on the current presentation's origin.
+            let groups = Rex.sessionGroups("", agents)
+            guard let self else { return }
+            var hostOrder = [Rex.localHostLabel]
+            for group in groups where !group.local {
+                hostOrder.append(group.label)
+            }
+            let localDisplay = Rex.apiLocalHostname()
+            let sessions = Catalog.launcherItems(
+                groups, hostOrder, [:], "", agents ?? [], localDisplay, prioritizePins: false)
+            let hosts = groups.map {
+                HostHeader(label: $0.local ? localDisplay : $0.label, local: $0.local,
+                           reachable: $0.reachable, error: $0.error)
+            }
+            self.cacheMu.lock()
+            defer {
+                self.sessionRowsRefreshing = false
+                self.cacheMu.unlock()
+            }
+            guard self.launcherLoaded else { return }
+            let folders = (self.launcher.items ?? []).filter { $0.kind != "session" }
+            self.commitLauncherAt(sessions + folders, hosts, self.launcher.scanStarted)
+            self.notify?()
+        }
+    }
+
     /// revalidateLauncher refreshes the launcher cache in the background after a
     /// stale response went out.
     func revalidateLauncher() {

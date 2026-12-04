@@ -7,6 +7,21 @@ import XCTest
 @testable import RaptorAPI
 
 final class WorktreeFormTests: APITestCase {
+    func testSameBackendUsesSavedAgentDefaults() throws {
+        let repo = try fixtureRepo(env)
+        let handler = Handler(ctx: Ctx(), cfg: RaptorConfig(enter: "tab"))
+        let call = makeClient(self, handler)
+        XCTAssertEqual(call("config.saveAgent", .object(["agent": .string("claude"), "agent_model": .string("opus"),
+                                                         "agent_reasoning": .string("high")]), nil), "")
+        XCTAssertEqual(call("worktrees.form", .object(["repo": .string(repo)])) { result in
+            let form = try jsonDict(result)
+            XCTAssertEqual(form["agent"] as? String, "claude")
+            XCTAssertEqual(form["agent_model"] as? String, "opus")
+            XCTAssertEqual(form["agent_reasoning"] as? String, "high")
+            XCTAssertEqual(form["target"] as? String, "tab")
+        }, "")
+    }
+
     func testMetadataOnlyCommandsAndWireShape() throws {
         let repo = try fixtureRepo(env)
         _ = try WorktreeKit.gitOut(dir: repo, args: ["branch", "alpha"])
@@ -36,7 +51,7 @@ final class WorktreeFormTests: APITestCase {
             XCTAssertEqual(dict["agent"] as? String, "pi")
             XCTAssertEqual(dict["agent_model"] as? String, "")
             XCTAssertEqual(dict["agent_reasoning"] as? String, "")
-            XCTAssertEqual(dict["agents"] as? [String], ["pi", "codex"])
+            XCTAssertEqual(dict["agents"] as? [String], ["pi", "claude", "codex"])
             let tree = try decodeTreeRows(result)
             XCTAssertEqual(tree.repo, repo)
             XCTAssertFalse(tree.needsRepo)

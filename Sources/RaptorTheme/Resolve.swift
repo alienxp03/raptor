@@ -1,5 +1,4 @@
 import Foundation
-import RaptorPaths
 
 /// Ported from internal/theme: resolves the active Rex theme from the Rex
 /// app bundle and its macOS preferences. Both interfaces (terminal picker
@@ -92,30 +91,46 @@ public enum RaptorTheme {
             throw ThemeError.unavailable("no " + key)
         }
 
+        // Rex's interface text size (its zoom); positive values only.
+        let textSize = (prefs["Workspace.sidebarTextPointSize"] as? NSNumber)
+            .map(\.doubleValue).flatMap { $0 > 0 ? $0 : nil }
         if var custom = parseCustomThemes(prefs["Workspace.customThemes"], id) {
             custom.interfaceStyle = style
+            custom.textSize = textSize
             return custom
         }
         let entries = try builtinThemes(options)
         var theme = try builtinTheme(entries, id, dark)
         theme.interfaceStyle = style
+        theme.textSize = textSize
         return theme
     }
 
     private static func systemIsDark(_ options: Options) -> Bool {
         if let probe = options.systemIsDark { return probe() }
-        guard let out = try? runCommand("defaults", ["read", "-g", "AppleInterfaceStyle"]),
-              let text = String(data: out, encoding: .utf8) else { return false }
-        return text.trimmingCharacters(in: .whitespacesAndNewlines) == "Dark"
+        // In-process read of the global domain (`defaults read -g`) without
+        // a subprocess; synchronize first so a resident caller sees changes.
+        CFPreferencesAppSynchronize(kCFPreferencesAnyApplication)
+        let style = CFPreferencesCopyAppValue("AppleInterfaceStyle" as CFString, kCFPreferencesAnyApplication) as? String
+        return style == "Dark"
     }
 
     private static func readPrefs(_ options: Options) throws -> [String: Any] {
-        let data: Data
-        if let defaultsOutput = options.defaultsOutput {
-            data = try defaultsOutput()
-        } else {
-            data = try runCommand("defaults", ["export", prefDomain, "-"])
+        var options = options
+        if options.defaultsOutput == nil,
+           let path = ProcessInfo.processInfo.environment["RAPTOR_REX_PREFS"], !path.isEmpty {
+            // Fixture seam for the real backend process: a plist file stands in
+            // for Rex's preference domain.
+            options.defaultsOutput = { try Data(contentsOf: URL(fileURLWithPath: path)) }
         }
+        guard let defaultsOutput = options.defaultsOutput else {
+            // Same values as `defaults export`, read in-process: the theme is
+            // resolved on every picker open, and two subprocesses cost ~80ms.
+            let domain = prefDomain as CFString
+            CFPreferencesAppSynchronize(domain)
+            return CFPreferencesCopyMultiple(nil, domain, kCFPreferencesCurrentUser, kCFPreferencesAnyHost) as? [String: Any] ?? [:]
+        }
+        let data = try defaultsOutput()
         // `defaults export` writes an XML plist; PropertyListSerialization
         // handles the date and data values JSON conversion rejects.
         guard let prefs = try PropertyListSerialization.propertyList(from: data, options: [], format: nil) as? [String: Any] else {
@@ -124,8 +139,39 @@ public enum RaptorTheme {
         return prefs
     }
 
+    /// The catalog is a multi-megabyte JSON file; parse it once per file
+    /// version instead of on every open.
+    private struct CatalogKey: Equatable {
+        var path: String
+        var size: Int
+        var modified: Date
+        var inode: Int
+    }
+    private static let catalogLock = NSLock()
+    nonisolated(unsafe) private static var catalogCache: (key: CatalogKey, entries: [[String: Any]])?
+
     private static func builtinThemes(_ options: Options) throws -> [[String: Any]] {
         let path = tokensPath(options)
+        var key: CatalogKey?
+        if let attrs = try? FileManager.default.attributesOfItem(atPath: path),
+           let size = (attrs[.size] as? NSNumber)?.intValue,
+           let modified = attrs[.modificationDate] as? Date {
+            key = CatalogKey(path: path, size: size, modified: modified,
+                             inode: (attrs[.systemFileNumber] as? NSNumber)?.intValue ?? 0)
+            catalogLock.lock()
+            defer { catalogLock.unlock() }
+            if let cached = catalogCache, cached.key == key { return cached.entries }
+        }
+        let entries = try parseCatalog(path)
+        if let key {
+            catalogLock.lock()
+            catalogCache = (key, entries)
+            catalogLock.unlock()
+        }
+        return entries
+    }
+
+    private static func parseCatalog(_ path: String) throws -> [[String: Any]] {
         guard let data = FileManager.default.contents(atPath: path) else {
             let reason = FileManager.default.fileExists(atPath: path) ? "permission denied" : "no such file or directory"
             throw ThemeError.unavailable("open " + path + ": " + reason)
@@ -284,50 +330,8 @@ public enum RaptorTheme {
     }
 }
 
-/// Thrown for `defaults` launch failures and non-zero exits, with Go-style
-/// exec error text.
+/// Thrown when injected `defaults export` output is not a dictionary.
 struct CommandError: Error, CustomStringConvertible {
     let message: String
     var description: String { message }
-}
-
-/// Resolves a bare command name against PATH like Go's exec.LookPath.
-private func lookup(_ name: String) -> String? {
-    if name.contains("/") {
-        return FileManager.default.fileExists(atPath: name) ? name : nil
-    }
-    let path = RaptorPaths.env("PATH") ?? "/usr/bin:/bin:/usr/sbin:/sbin"
-    for dir in path.split(separator: ":") {
-        let candidate = dir + "/" + name
-        if FileManager.default.isExecutableFile(atPath: String(candidate)) {
-            return String(candidate)
-        }
-    }
-    return nil
-}
-
-/// Runs `name` with `args` and returns stdout; launch failures and non-zero
-/// exits throw, like Go's exec.Command(...).Output().
-private func runCommand(_ name: String, _ args: [String]) throws -> Data {
-    guard let executable = lookup(name) else {
-        throw CommandError(message: name + ": no such file or directory")
-    }
-    let process = Process()
-    process.standardInput = FileHandle.nullDevice
-    process.executableURL = URL(fileURLWithPath: executable)
-    process.arguments = args
-    let pipe = Pipe()
-    process.standardOutput = pipe
-    process.standardError = FileHandle.nullDevice
-    do {
-        try process.run()
-    } catch {
-        throw CommandError(message: name + ": " + (error as NSError).localizedDescription)
-    }
-    let data = pipe.fileHandleForReading.readDataToEndOfFile()
-    process.waitUntilExit()
-    guard process.terminationStatus == 0 else {
-        throw CommandError(message: "exit status \(process.terminationStatus)")
-    }
-    return data
 }

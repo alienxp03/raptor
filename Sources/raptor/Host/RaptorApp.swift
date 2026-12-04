@@ -528,6 +528,7 @@ final class RaptorDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate {
             switch key {
             case "r" where !shift: model.beginRenameSession(); return true
             case "o": model.cycleTarget(backward: flags.contains(.shift)); return true
+            case "s" where !model.isForm: model.cycleHostFilter(backward: flags.contains(.shift)); return true
             case "p": model.toggleSplit(); return true
             case "j" where !model.isForm: model.move(1); return true
             case "k" where !model.isForm: model.move(-1); return true

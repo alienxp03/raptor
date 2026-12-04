@@ -28,7 +28,7 @@ struct DropdownRow: View {
                         .foregroundStyle(text)
                     if let detail, !detail.isEmpty {
                         Text(detail)
-                            .font(.system(size: 10))
+                            .font(.system(size: PickerStyle.scaled(10)))
                             .foregroundStyle(text.opacity(0.55))
                             .lineLimit(1)
                     }
@@ -36,7 +36,7 @@ struct DropdownRow: View {
                 Spacer(minLength: 8)
                 if isCurrent {
                     Image(systemName: "checkmark")
-                        .font(.system(size: 10, weight: .semibold))
+                        .font(.system(size: PickerStyle.scaled(10), weight: .semibold))
                         .foregroundStyle(text.opacity(0.6))
                         .accessibilityHidden(true)
                 }

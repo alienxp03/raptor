@@ -52,11 +52,11 @@ public extension Rex {
         return normalized
     }
 
-    static func validateDeletionOrigin(_ sessionID: String, origins: [String]) throws {
+    static func validateDeletionOrigin(_ sessionID: String, origins: [String], host: String = "", operation: String = "delete") throws {
         for origin in origins where !origin.isEmpty {
-            let resolved = origin.hasPrefix("session:") ? origin : resolveHostTarget("", "session", origin)
+            let resolved = origin.hasPrefix("session:") ? origin : resolveHostTarget(host, "session", origin)
             guard !resolved.isEmpty else { throw RexError("cannot resolve protected picker origin") }
-            guard resolved != sessionID else { throw RexError("refusing to delete the session this picker opened from") }
+            guard resolved != sessionID else { throw RexError("refusing to \(operation) the session this picker opened from") }
         }
     }
 

@@ -29,8 +29,9 @@ local run = actions.raptor_worktree_agent
 assert(run ~= nil)
 local result = run({ session_id = "session", block_id = "origin" })
 assert(result.branch == "otter")
+assert(queued[#queued] == "new-session", "the action queues the select; the backend must not run a nested one")
 local command = executions[#executions]
-assert(table.concat(command, "|") == "/demo/raptor|-session|session|-block|origin|-client|iphone|task")
+assert(table.concat(command, "|") == "/demo/raptor|-session|session|-block|origin|-client|iphone|task|--no-select")
 run({ session_id = "session", block_id = "origin", client_id = "mac" })
 assert(executions[#executions][7] == "mac")
 local count = #executions

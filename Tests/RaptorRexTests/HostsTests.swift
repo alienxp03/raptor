@@ -87,7 +87,7 @@ final class HostsTests: XCTestCase {
         XCTAssertEqual(dirs.count, 2)
     }
 
-    func testCreateSessionOnReusesLabelFirst() throws {
+    func testCreateSessionOnChecksDirectoryForEachLabelMatch() throws {
         let dir = testTempDir()
         let log = dir + "/calls"
         prependPATH(dir)
@@ -96,7 +96,10 @@ final class HostsTests: XCTestCase {
         #!/bin/sh
         printf '%s\\n' "$*" >> "$REX_TEST_LOG"
         case "$*" in
-          'ls --json') echo '{"sessions":[{"session_id":"s1","label":"raptor"}]}' ;;
+          'ls --json') echo '{"sessions":[{"session_id":"wrong","label":"raptor"},{"session_id":"s1","label":"raptor"}]}' ;;
+          'api call -s '*session.view*) echo '{"active_window_id":"w","windows":[{"window_id":"w","focused_block_id":"b"}]}' ;;
+          'do -s wrong -b b '*) echo '/other/raptor' ;;
+          'do -s s1 -b b '*) echo '/Users/x/Workspace/raptor' ;;
         esac
         """
         writeExecutable(dir + "/rex", contents: script)
@@ -104,6 +107,6 @@ final class HostsTests: XCTestCase {
         XCTAssertEqual(sid, "s1")
         XCTAssertTrue(existing)
         let got = readTextFile(log)
-        XCTAssertFalse(got.contains("new "), "an existing session label must not create: \(got)")
+        XCTAssertFalse(got.contains("new "), "a verified directory match must reuse the session: \(got)")
     }
 }

@@ -24,20 +24,20 @@ extension WorktreeKit {
     /// worktree, and preserve a non-empty returned worktree even on error
     /// (thrown as TaskCreateError).
     public static func createTask(repo: String, cfg: RaptorConfig) throws -> Worktree {
-        try createTask(repo: repo, cfg: cfg, names: taskNamePairs(shuffledTaskWords()))
+        try createTask(repo: repo, cfg: cfg, names: shuffledTaskWords())
     }
 
     /// Returns an available task name without claiming it or changing the
     /// repository or filesystem. Creation must still validate the name.
     public static func suggestTaskName(repo: String, cfg: RaptorConfig) throws -> String {
-        try suggestTaskName(repo: repo, cfg: cfg, names: taskNamePairs(shuffledTaskWords()))
+        try suggestTaskName(repo: repo, cfg: cfg, names: shuffledTaskWords())
     }
 
     /// Provisional form suggestion using only refs the caller already read.
     /// Does not inspect HEAD, destinations, or the filesystem; preview and create
     /// must still perform fresh, full validation. Empty means no candidate remains.
     public static func suggestTaskNameFast(branches: [String]) -> String {
-        suggestTaskNameFast(branches: branches, names: taskNamePairs(shuffledTaskWords()))
+        suggestTaskNameFast(branches: branches, names: shuffledTaskWords())
     }
 
     static func suggestTaskNameFast(branches: [String], names: [String]) -> String {
@@ -71,20 +71,8 @@ extension WorktreeKit {
         throw MessageError(taskNamesExhausted(names.count))
     }
 
-    /// Shuffle once so collisions always try another pair, never a suffix or a
-    /// repeated candidate. Each name joins a word from each half of the shuffled
-    /// list, so every word is used at most once and every pair is considered
-    /// before declaring exhaustion.
-    static func taskNamePairs(_ words: [String]) -> [String] {
-        let half = words.count / 2
-        var pairs: [String] = []
-        pairs.reserveCapacity(half)
-        for i in 0..<half {
-            pairs.append(words[i] + "-" + words[i + half])
-        }
-        return pairs
-    }
-
+    /// Shuffle once so collisions always try another word, never a suffix or a
+    /// repeated candidate. Each branch name is a single one-vowel word.
     /// Cryptographically seeded Fisher-Yates, like crypto/rand in Go.
     static func shuffledTaskWords() -> [String] {
         var names = taskWordList.split(whereSeparator: { $0.isWhitespace }).map(String.init)
@@ -134,7 +122,7 @@ extension WorktreeKit {
     }
 
     static func taskNamesExhausted(_ count: Int) -> String {
-        "all \(count) two-word branch names are taken by existing branches or destinations"
+        "all \(count) single-word branch names are taken by existing branches or destinations"
     }
 
     static func createTask(repo: String, cfg: RaptorConfig, names: [String]) throws -> Worktree {

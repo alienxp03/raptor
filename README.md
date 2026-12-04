@@ -42,9 +42,11 @@ rex config reload
 | `⇧⌘C` | Check out a pull request |
 | `⇧⌘N` | Create a worktree (form) |
 | `⌘⌥N` | Instant Pi worktree in a new session |
+| `⌘⌥C` / `⌘⌥X` | Claude / Codex in a new tab of this session, in the current directory, on this Mac or a remote host (bind yourself) |
+| `⇧⌘L` | List, open, or delete the current repo's worktrees |
 | `⇧⌘P` | Pin or unpin the selected session or directory |
 | `⌃⌘1`–`⌃⌘9` | Jump to a pinned session, Rex-wide |
-| `⌃P`, then `H J K L` | Choose a pane split |
+| `⌃P`, then `H J K L` | Choose a pane split on the same host. Use Session to open a directory on another host. |
 
 In the picker, type to search; `↑`/`↓` or `Ctrl+J`/`Ctrl+K` moves through results. `Ctrl+O` changes the open target. `⌘/` shows the searchable, context-sensitive shortcut list.
 
@@ -58,6 +60,9 @@ In the picker, type to search; `↑`/`↓` or `Ctrl+J`/`Ctrl+K` moves through re
 | `⇧⌘C` | `raptor_pr_open` | Check out a pull request |
 | `⇧⌘N` | `raptor_worktree_new` | Open the create-worktree form |
 | `⌘⌥N` | `raptor_worktree_agent` | Create an instant Pi worktree |
+| `⌘⌥C` | `raptor_agent_here_claude` | Open Claude in a new tab of this session, in the current pane's directory (not added by `raptor init`; bind it yourself) |
+| `⌘⌥X` | `raptor_agent_here_codex` | Open Codex in a new tab of this session, in the current pane's directory (not added by `raptor init`; bind it yourself) |
+| `⇧⌘L` | `raptor_worktrees` | List the focused repo's worktrees (not added by `raptor init`; bind it yourself) |
 | `⌃⌘1`–`⌃⌘9` | `raptor_pin_1`–`raptor_pin_9` | Jump to a pinned session |
 
 To change what a key does, bind that same key again; the later binding wins, so no unbind is needed. To move Raptor to a new key and free the old one, add this after the managed block:
@@ -82,6 +87,15 @@ Run `rex config reload` after changes. Reduce Motion always disables the window 
 ## Worktree
 
 Raptor uses [Worktrunk](https://worktrunk.dev/) to create and manage worktrees. Configure worktree paths in [Worktrunk's config](https://worktrunk.dev/config/) and hooks in its [hook config](https://worktrunk.dev/hook/). Use `wt list` and `wt remove` to manage worktrees outside Raptor. Project setup hooks run visibly in the destination terminal.
+
+## Remote hosts
+
+The picker always draws on this Mac. With a remote Rex session focused, Raptor reads the app's client identity from the local Rex server, so `⇧⌘O` still opens.
+
+- `⇧⌘N` on a remote pane opens the same native Create worktree form. Git runs on that host over SSH (the host label must be an SSH host), and the worktree goes beside the main checkout as `<repo>.<branch>`. Only git is needed on the remote.
+- `⇧⌘L` lists the worktrees of the focused pane's repository in a split below the pane, on the pane's own machine. Type to search, a number to open one as a session, or `delete <number>` to delete one. Deletion protects the main checkout and detached commits without a branch or tag. Changed, untracked or ignored files require typing `DELETE`. If the folder has no worktrees, the split says so. A remote host needs `bash`, `git`, `jq` and the `rex` CLI; the script is sent inline, so nothing else is installed there.
+
+The helper `raptor-worktrees.sh` ships beside `init.lua`.
 
 ## Development
 

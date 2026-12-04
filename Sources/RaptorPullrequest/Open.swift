@@ -25,8 +25,12 @@ func quote(_ s: String) -> String {
     "'" + s.replacingOccurrences(of: "'", with: "'\"'\"'") + "'"
 }
 
-func setupWrapper(_ executable: String, _ path: String) -> String {
-    "trap ':' INT; " + quote(executable) + " setup --path " + quote(path) + "; exec \"${SHELL:-/bin/sh}\" -l"
+func setupWrapper(_ executable: String, _ path: String, after: [String] = []) -> String {
+    var wrapper = "trap ':' INT; " + quote(executable) + " setup --path " + quote(path)
+    if !after.isEmpty {
+        wrapper += " && { " + after.map(quote).joined(separator: " ") + "; exit $?; }"
+    }
+    return wrapper + "; exec \"${SHELL:-/bin/sh}\" -l"
 }
 
 /// Go's os.Executable: argv0, made absolute when it carries directory parts.
@@ -145,7 +149,7 @@ extension Pullrequest {
     /// confirmation. A failed create is reconciled by canonical cwd; labels are
     /// never identities. On failure OpenError carries the full result, like Go's
     /// deferred `result.Error = err.Error()`.
-    public static func open(path: String, target: String, ctx: Ctx) throws -> OpenResult {
+    public static func open(path: String, target: String, ctx: Ctx, launch: [String] = []) throws -> OpenResult {
         var result = OpenResult(path: path)
         func bail(_ error: any Error) -> OpenError {
             result.error = String(describing: error)
@@ -219,7 +223,7 @@ extension Pullrequest {
         if (result.sessionID ?? "").isEmpty {
             let executable = executablePath()
             // Setup is a child command. Even a failure returns to a fresh usable login shell.
-            let wrapper = setupWrapper(executable, p)
+            let wrapper = setupWrapper(executable, p, after: launch)
             let label = destinationLabel(s)
             var args = ["new", label, "-c", p, "--json"]
             if target == "tab" {

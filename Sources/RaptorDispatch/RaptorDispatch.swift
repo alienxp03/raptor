@@ -95,7 +95,7 @@ extension RaptorDispatch {
         let pending = try Pullrequest.localPending(dir)
         if pending && (target == "session" || target == "tab") {
             do {
-                result = try Pullrequest.open(path: dir, target: target, ctx: ctx)
+                result = try Pullrequest.open(path: dir, target: target, ctx: ctx, launch: launch)
             } catch let error as OpenError {
                 result = error.result
                 throw RexError("worktree preserved at \(dir); setup destination: \(error)")
@@ -114,7 +114,7 @@ extension RaptorDispatch {
                 throw RexError("no client context")
             }
             let name = RaptorPaths.basename(dir)
-            var sid = Rex.sessionByLabel(name) ?? ""
+            var sid = try Rex.sessionForDirectory("", dir) ?? ""
             if sid.isEmpty {
                 var args = ["new", "--json", "-c", dir, name]
                 if !launch.isEmpty {
@@ -174,7 +174,7 @@ extension RaptorDispatch {
             let dirFlag = "--split=" + splitDirection(target)
             var args = ["split", "-s", ctx.session, "-b", ctx.block, dirFlag, "-c", dir, "--json"]
             if pending {
-                let startup = try Pullrequest.localStartup(path: dir, target: target)
+                let startup = try Pullrequest.localStartup(path: dir, target: target, launch: launch)
                 args.append("--")
                 args.append(contentsOf: startup)
             } else if !launch.isEmpty {

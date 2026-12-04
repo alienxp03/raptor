@@ -20,6 +20,12 @@ struct DeletionTombstone: Codable {
 }
 
 extension Handler {
+    func validatePickerOrigin(_ sid: String, operation: String = "delete") throws {
+        let origin = ctxSnapshot()
+        try Rex.validateDeletionOrigin(sid, origins: [origin.session], host: origin.host, operation: operation)
+        try Rex.validateDeletionOrigin(sid, origins: [RaptorPaths.env("REX_SESSION") ?? ""], operation: operation)
+    }
+
     func sessionDeletion(_ method: String, _ params: [UInt8]) -> (MethodResult?, Error?) {
         do {
             var parser = JSONParser(params)
@@ -35,10 +41,7 @@ extension Handler {
             let host = try Rex.deletionHost(Params.string(obj, "host"))
             let token = try Params.string(obj, "delete_token")
             let force = try Params.bool(obj, "force")
-            let origin = ctxSnapshot().session
-            if host.isEmpty {
-                try Rex.validateDeletionOrigin(sid, origins: [origin, RaptorPaths.env("REX_SESSION") ?? ""])
-            }
+            try validatePickerOrigin(sid)
             if method == "sessions.delete.preview" {
                 let (session, plan) = try inspectSessionDeletion(host, sid)
                 let key = UUID().uuidString
@@ -80,9 +83,7 @@ extension Handler {
             let run = deletionRunner(host, sid, ticket.session.hostID)
             let guarded: DeletionCommand = { directory, name, arguments in
                 if name == "wt", arguments.first == "remove" {
-                    if host.isEmpty {
-                        try Rex.validateDeletionOrigin(sid, origins: [self.ctxSnapshot().session, RaptorPaths.env("REX_SESSION") ?? ""])
-                    }
+                    try self.validatePickerOrigin(sid)
                     let state = try self.loadDeletionSession?(host, sid) ?? Rex.deletionSessionState(host, sid)
                     guard state == ticket.session else { throw MessageError("session changed before removal; preview again") }
                 }
@@ -95,6 +96,7 @@ extension Handler {
                               outcome.worktreeRemoved, outcome.branchRemoved)
             }
             do {
+                try validatePickerOrigin(sid)
                 if let closeDeletedSession { try closeDeletedSession(host, sid) }
                 else {
                     guard try Rex.deletionHostID(host) == ticket.session.hostID else {

@@ -16,10 +16,12 @@ public struct Request: Codable {
     public var client: String
     public var title: String
     public var repo: String
+    /// Remote Rex host that owns the origin pane; empty for this Mac.
+    public var host: String
     public var openAnimation: Bool
 
     enum CodingKeys: String, CodingKey {
-        case action, mode, session, block, client, title, repo
+        case action, mode, session, block, client, title, repo, host
         case openAnimation = "open_animation"
     }
 
@@ -31,6 +33,7 @@ public struct Request: Codable {
         client: String = "",
         title: String = "",
         repo: String = "",
+        host: String = "",
         openAnimation: Bool = true
     ) {
         self.action = action
@@ -40,6 +43,7 @@ public struct Request: Codable {
         self.client = client
         self.title = title
         self.repo = repo
+        self.host = host
         self.openAnimation = openAnimation
     }
 
@@ -52,6 +56,7 @@ public struct Request: Codable {
         client = try c.decodeIfPresent(String.self, forKey: .client) ?? ""
         title = try c.decodeIfPresent(String.self, forKey: .title) ?? ""
         repo = try c.decodeIfPresent(String.self, forKey: .repo) ?? ""
+        host = try c.decodeIfPresent(String.self, forKey: .host) ?? ""
         openAnimation = try c.decodeIfPresent(Bool.self, forKey: .openAnimation) ?? true
     }
 
@@ -66,6 +71,7 @@ public struct Request: Codable {
         if !client.isEmpty { try c.encode(client, forKey: .client) }
         if !title.isEmpty { try c.encode(title, forKey: .title) }
         if !repo.isEmpty { try c.encode(repo, forKey: .repo) }
+        if !host.isEmpty { try c.encode(host, forKey: .host) }
     }
 }
 

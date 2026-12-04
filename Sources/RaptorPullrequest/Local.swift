@@ -94,6 +94,10 @@ extension Pullrequest {
     /// shell. Never send this command to an existing terminal. Open owns
     /// session/tab recovery instead.
     public static func localStartup(path: String, target: String, after: String...) throws -> [String] {
+        try localStartup(path: path, target: target, launch: after)
+    }
+
+    public static func localStartup(path: String, target: String, launch: [String]) throws -> [String] {
         let p = try canonical(path)
         let exe = executablePath()
         let unlock = try lock(p, false)
@@ -105,12 +109,7 @@ extension Pullrequest {
         if s.opening || !(s.result.sessionID ?? "").isEmpty {
             throw MessageError("worktree preserved at \(p); setup destination already requested (\(s.target ?? ""), session \(s.result.sessionID ?? ""), tab \(s.result.windowID ?? ""), pane \(s.result.blockID ?? "")); inspect/select that destination, then run raptor setup --path \(quote(p)) --retry")
         }
-        var wrapper = "trap ':' INT; " + quote(exe) + " setup --path " + quote(p)
-        if !after.isEmpty {
-            let parts = after.map { quote($0) }
-            wrapper += " && { " + parts.joined(separator: " ") + "; exit $?; }"
-        }
-        wrapper += "; exec \"${SHELL:-/bin/sh}\" -l"
+        let wrapper = setupWrapper(exe, p, after: launch)
         s.opening = true
         s.target = target
         try save(p, s)

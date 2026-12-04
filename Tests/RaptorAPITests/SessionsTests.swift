@@ -9,7 +9,7 @@ final class SessionsTests: APITestCase {
         env.set("XDG_CACHE_HOME", makeTempDir())
         let dir = makeTempDir()
         env.set("PATH", dir + ":" + (env.get("PATH") ?? ""))
-        let ssh = "#!/bin/sh\ncase \"$*\" in\n  *'zoxide query -l'*) printf '%s\\n' /home/azuan/workspace/hnhiring ;;\nesac\n"
+        let ssh = "#!/bin/sh\ncase \"$*\" in\n  *'query -l'*) printf '%s\\n' /home/azuan/workspace/hnhiring ;;\nesac\n"
         try put(dir + "/ssh", ssh)
         let script = #"""
         #!/bin/sh
@@ -27,7 +27,7 @@ final class SessionsTests: APITestCase {
         let h = Handler(ctx: Ctx(session: "a"), cfg: .default())
         let table: [(query: String, kinds: [String], ids: [String])] = [
             ("", ["session", "session", "session", "dir", "dir", "dir"],
-                ["a", "b", "r1", "/Users/azuan/Workspace/Projects", "/Users/azuan/.dotfiles", "/home/azuan/workspace/hnhiring"]),
+                ["a", "b", "r1", "/Users/azuan/Workspace/Projects", "/Users/azuan/.dotfiles", Catalog.directoryID(host: "hades", path: "/home/azuan/workspace/hnhiring", local: false)]),
             ("project", ["session", "dir"], ["a", "/Users/azuan/Workspace/Projects"]),
             ("wispy", ["session"], ["r1"]),
             ("zzzz", [], []),
@@ -174,7 +174,7 @@ final class SessionsTests: APITestCase {
         }
     }
 
-    func testSessionsCreateReusesLabelAndSelects() throws {
+    func testSessionsCreateReusesVerifiedDirectoryAndSelects() throws {
         env.set("XDG_CACHE_HOME", makeTempDir())
         let dir = makeTempDir()
         let log = dir + "/calls"
@@ -185,6 +185,8 @@ final class SessionsTests: APITestCase {
         printf '%s\n' "$*" >> "$REX_TEST_LOG"
         case "$*" in
           'ls --json') echo '{"sessions":[{"session_id":"existing","label":"raptor"}]}' ;;
+          'api call -s existing session.view '*) echo '{"active_window_id":"w","windows":[{"window_id":"w","focused_block_id":"b"}]}' ;;
+          'do -s existing -b b '*) echo '/Users/x/Workspace/raptor' ;;
         esac
         """#
         try put(dir + "/rex", script)
@@ -201,10 +203,9 @@ final class SessionsTests: APITestCase {
             XCTFail("result = \(payload)")
         }
         let got = try readFile(log)
-        let want = "ls --json\n-C client do session.select session_id=existing\n"
-        if got != want {
-            XCTFail("calls = \(got), want \(want)")
-        }
+        XCTAssertTrue(got.contains("api call -s existing session.view"))
+        XCTAssertTrue(got.hasSuffix("-C client do session.select session_id=existing\n"))
+        XCTAssertFalse(got.contains("new --json"))
     }
 
     func testSessionsCreateOnRemoteHost() throws {
@@ -220,7 +221,7 @@ final class SessionsTests: APITestCase {
         #!/bin/sh
         printf '%s\n' "$*" >> "$REX_TEST_LOG"
         case "$*" in
-          '-S hades --timeout 3s ls --json') echo '{"sessions":[]}' ;;
+          '-S hades ls --json') echo '{"sessions":[]}' ;;
           '-S hades new --json -c /home/azuan/workspace/hnhiring hnhiring')
             echo '{"session_id":"remote-1"}' ;;
           '-S hades api call client.list {"kinds":["app"]}')
@@ -244,6 +245,19 @@ final class SessionsTests: APITestCase {
             + "-S hades -C client:remote-app do session.select session_id=remote-1\n"
         if got != want {
             XCTFail("calls = \(got), want \(want)")
+        }
+    }
+
+    func testCloseProtectsOriginAcrossHostLabels() throws {
+        let dir = makeTempDir()
+        env.set("PATH", dir + ":" + (env.get("PATH") ?? ""))
+        try put(dir + "/rex", "#!/bin/sh\nexit 1\n")
+        let handler = Handler(ctx: Ctx(session: "session:origin"), cfg: .default())
+        for host in ["", "This Mac", Rex.apiLocalHostname(), "remote-fixture"] {
+            let (_, error) = handler.callJSON("sessions.close", .object([
+                "kind": .string("session"), "session_id": .string("session:origin"), "host": .string(host),
+            ]))
+            XCTAssertTrue(String(describing: error).contains("refusing to close"))
         }
     }
 

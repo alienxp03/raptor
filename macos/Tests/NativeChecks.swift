@@ -215,6 +215,40 @@ struct NativeChecks {
         print("PASS: outside-click hit regions include popovers/sheets; dismissal clears transient UI and preserves input/recovery")
     }
 
+    @MainActor private static func hostRoutingChecks() async throws {
+        let backend = CachedListBackend()
+        let options = try LaunchOptions(arguments: ["--demo", "--mode", "sessions", "--host", "remote", "--session", "S", "--block", "B"])
+        let model = PickerModel(options: options, backend: backend)
+        let local = PickerItem(path: "/shared", kind: "dir", isLocal: true, host: "mac")
+        let remote = PickerItem(path: "/shared", kind: "dir", isLocal: false, host: "remote")
+        let rows = APIResult(items: [local, remote], hosts: [
+            HostHeader(label: "mac", local: true, reachable: true, error: nil),
+            HostHeader(label: "remote", local: false, reachable: true, error: nil),
+        ], targets: ["tab"], target: "tab")
+        require(local.id != remote.id)
+        model.start()
+        try await pending("sessions", backend)
+        await backend.reply("sessions", rows)
+        try await wait { model.canOpen }
+        model.selectedID = remote.id
+        await backend.hold("dispatch")
+        model.toggleSplit()
+        model.split("pane_right")
+        try await pending("dispatch", backend)
+        let split = await backend.parameters("dispatch")
+        guard case .text("remote") = split["host"], case .text("/shared") = split["path"] else {
+            testFailure("Splitting the remote row must send its host and filesystem path")
+        }
+        await backend.reply("dispatch", APIResult())
+        try await wait { !model.busy }
+        model.cycleHostFilter(backward: true)
+        require(!model.hostFilter.isEmpty)
+        let next = try LaunchOptions(arguments: ["--demo", "--session", "new"])
+        _ = model.prepareReconfigure(next)
+        require(model.hostFilter.isEmpty, "A new origin must start with all machines visible")
+        model.close()
+    }
+
     @MainActor private static func sessionPinChecks() async throws {
         let backend = CachedListBackend()
         await backend.hold("pins.toggle")
@@ -1228,6 +1262,7 @@ struct NativeChecks {
         try await sessionDeletionChecks()
         try await sessionPinChecks()
         try await pinnedShortcutChecks()
+        try await hostRoutingChecks()
         sessionRemovalAnimationChecks()
         outsideClickChecks()
         try await pullRequestClipboardChecks()
@@ -1266,9 +1301,11 @@ struct NativeChecks {
         let screen = CGRect(x: -1200, y: 200, width: 1200, height: 800)
         let frame = PickerStyle.panelFrame(in: screen, height: 220)
         let taller = PickerStyle.panelFrame(in: screen, height: 400)
-        require(frame.midX == screen.midX && frame.maxY == screen.maxY - 72,
-                     "Picker must anchor below the top of the active screen")
-        require(taller.maxY == frame.maxY, "Content growth must preserve the top anchor")
+        let eyeLevel = screen.midY + screen.height * PickerStyle.eyeLevelLift
+        require(frame.midX == screen.midX && frame.midY == eyeLevel && eyeLevel > screen.midY,
+                     "Picker must open centered, slightly above the middle of the invoking window")
+        require(taller.midX == screen.midX && taller.midY == eyeLevel,
+                     "Picker placement must not depend on its opening height")
         let decoded = try JSONDecoder().decode(APIResult.self, from: Data("{\"needs_repo\":false,\"base_branch\":\"main\",\"items\":[{\"path\":\"/a\",\"branch\":\"main\",\"is_main\":true}]}".utf8))
         require(decoded.items?.first?.isMain == true && decoded.baseBranch == "main")
 
@@ -1332,6 +1369,9 @@ struct NativeChecks {
                      "The form must show exact resolved defaults without expanding controls")
         model.selectAgent("pi")
         require(model.agentModel == "glm-5.3", "Selecting the same agent must not reset the model")
+        model.cycleAgent()
+        try await wait { !model.busy }
+        require(model.agent == "claude" && model.agentDisplayLabel == "Claude", "Cycling must offer Claude after Pi")
         model.cycleAgent()
         try await wait { !model.busy }
         require(model.agent == "codex" && model.agentDisplayLabel == "Codex"
@@ -3152,7 +3192,7 @@ struct NativeChecks {
         await backend.hold("worktrees.create")
         await backend.hold("worktrees.preview")
         await backend.hold("dispatch")
-        let createOptions = try LaunchOptions(arguments: ["--mode", "wt-create", "--repo", "/repo", "--session", "original", "--block", "B", "--client", "C", "--title", "Original"])
+        let createOptions = try LaunchOptions(arguments: ["--mode", "wt-create", "--host", "remote", "--repo", "/repo", "--session", "original", "--block", "B", "--client", "C", "--title", "Original"])
         let create = PickerModel(options: createOptions, backend: backend)
         var hidden = 0
         create.onDismiss = { hidden += 1 }
@@ -3174,7 +3214,7 @@ struct NativeChecks {
         let busyReopen = create.prepareReconfigure(createOptions)
         await create.completeReconfigure(busyReopen)
         require(create.busy && create.createdPath == "/repo-new")
-        await backend.fail("dispatch")
+        await backend.reply("dispatch", APIResult(sessionID: "original", windowID: "W", error: "Tab selection failed"))
         try await wait { !create.busy }
         require(create.createdPath == "/repo-new" && create.error != nil,
                      "Hidden create must finish and retain its path after dispatch failure")
@@ -3207,7 +3247,9 @@ struct NativeChecks {
         let creates = await backend.count("worktrees.create")
         let opens = await backend.count("dispatch")
         let openParams = await backend.parameters("dispatch")
-        if case .text("/repo-new") = openParams["path"], case .text("tab") = openParams["target"] {} else {
+        if case .text("/repo-new") = openParams["path"], case .text("tab") = openParams["target"],
+           case .text("original") = openParams["resume_session"], case .text("W") = openParams["resume_window"],
+           case .text("remote") = openParams["host"] {} else {
             testFailure("Retry must open the committed path with the retained target")
         }
         require(creates == 1 && opens == 2 && !create.busy && create.createdPath == nil,

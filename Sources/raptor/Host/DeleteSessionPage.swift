@@ -37,7 +37,7 @@ struct DeleteSessionPage: View {
                     VStack(alignment: .leading, spacing: 10) {
                         HStack(spacing: 6) {
                             Label(deletion.candidate.label ?? deletion.candidate.path, systemImage: "terminal")
-                                .font(.system(size: 12, weight: .medium))
+                                .font(.system(size: PickerStyle.scaled(12), weight: .medium))
                                 .lineLimit(1).truncationMode(.middle)
                                 .help(deletion.candidate.label ?? deletion.candidate.path)
                             Text("· " + (deletion.candidate.host ?? "This Mac"))
@@ -55,7 +55,7 @@ struct DeleteSessionPage: View {
                                     .accessibilityIdentifier("worktree-check-count")
                             }
                         }
-                        .font(.system(size: 11))
+                        .font(.system(size: PickerStyle.scaled(11)))
                         .frame(height: 20)
 
                         if let worktrees = deletion.plan?.worktrees {
@@ -72,7 +72,7 @@ struct DeleteSessionPage: View {
 
                             if deletion.forceWarningCount > 0 {
                                 Label(forceWarningSummary, systemImage: "exclamationmark.triangle.fill")
-                                    .font(.system(size: 11, weight: .medium))
+                                    .font(.system(size: PickerStyle.scaled(11), weight: .medium))
                                     .foregroundStyle(warningColor)
                                     .fixedSize(horizontal: false, vertical: true)
                                     .padding(.horizontal, 8).padding(.vertical, 7)
@@ -105,19 +105,19 @@ struct DeleteSessionPage: View {
                             }
 
                             Text(explanation)
-                                .font(.system(size: 11))
+                                .font(.system(size: PickerStyle.scaled(11)))
                                 .foregroundStyle(PickerStyle.secondaryText)
                                 .fixedSize(horizontal: false, vertical: true)
                         }
                         if forceConfirmation {
                             Text("Discards uncommitted files and unmerged commits. Cannot be undone.")
-                                .font(.system(size: 11))
+                                .font(.system(size: PickerStyle.scaled(11)))
                                 .foregroundStyle(.red)
                                 .fixedSize(horizontal: false, vertical: true)
                         }
                         if let error = deletion.error {
                             Text(PickerStyle.deletionErrorSummary(error))
-                                .font(.system(size: 11))
+                                .font(.system(size: PickerStyle.scaled(11)))
                                 .lineLimit(3)
                                 .fixedSize(horizontal: false, vertical: true)
                                 .help(error)
@@ -136,7 +136,7 @@ struct DeleteSessionPage: View {
                                     Text("Reading pane directories…")
                                 }
                             }
-                            .font(.system(size: 11))
+                            .font(.system(size: PickerStyle.scaled(11)))
                             .foregroundStyle(PickerStyle.secondaryText)
                             .accessibilityIdentifier("delete-session-progress")
                         }
@@ -160,7 +160,7 @@ struct DeleteSessionPage: View {
             Divider().overlay(PickerPalette.stroke)
             HStack(spacing: 10) {
                 Text(keyboardHint)
-                    .font(.system(size: 10))
+                    .font(.system(size: PickerStyle.scaled(10)))
                     .foregroundStyle(PickerStyle.secondaryText)
                     .lineLimit(1).minimumScaleFactor(0.8)
                     .accessibilityIdentifier("deletion-keyboard-hint")
@@ -200,7 +200,7 @@ struct DeleteSessionPage: View {
                     } label: {
                         HStack(spacing: 8) {
                             Text(forceConfirmation ? "Force delete selected" : "Delete selected").fontWeight(.medium)
-                            Text("⌘↵").font(.system(size: 10)).opacity(0.7)
+                            Text("⌘↵").font(.system(size: PickerStyle.scaled(10))).opacity(0.7)
                         }
                             .foregroundStyle(actionColor)
                             .padding(.horizontal, 10)
@@ -299,19 +299,19 @@ struct DeleteSessionPage: View {
             }
             VStack(alignment: .leading, spacing: 3) {
                 Text(worktree.branch.isEmpty ? (worktree.path.isEmpty ? "Unknown directory" : displayPath(worktree.path)) : worktree.branch)
-                    .font(.system(size: 12, weight: .medium))
+                    .font(.system(size: PickerStyle.scaled(12), weight: .medium))
                     .lineLimit(1).truncationMode(.middle)
                     .help(worktree.path)
                 if !worktree.branch.isEmpty {
                     Text(displayPath(worktree.path))
-                        .font(.system(size: 11))
+                        .font(.system(size: PickerStyle.scaled(11)))
                         .foregroundStyle(PickerStyle.secondaryText)
                         .textSelection(.enabled)
                         .lineLimit(1).truncationMode(.middle)
                         .help(worktree.path)
                 }
                 worktreeStatus(worktree, removed: removed)
-                    .font(.system(size: 11))
+                    .font(.system(size: PickerStyle.scaled(11)))
                     .foregroundStyle(PickerStyle.secondaryText)
             }
             .frame(maxWidth: .infinity, alignment: .leading)
@@ -323,7 +323,7 @@ struct DeleteSessionPage: View {
                     model.retryDeletionWorktree(worktree.path)
                 }
                     .buttonStyle(.plain)
-                    .font(.system(size: 11))
+                    .font(.system(size: PickerStyle.scaled(11)))
                     .padding(.horizontal, 5).padding(.vertical, 3)
                     .overlay(focusBorder(.retry(worktree.path)))
                     .focusable()
@@ -399,7 +399,7 @@ private struct DeletionCheckboxStyle: ToggleStyle {
                     .overlay {
                         if configuration.isOn {
                             Image(systemName: "checkmark")
-                                .font(.system(size: 10, weight: .bold))
+                                .font(.system(size: PickerStyle.scaled(10), weight: .bold))
                                 .foregroundStyle(PickerStyle.selectionText)
                         }
                     }

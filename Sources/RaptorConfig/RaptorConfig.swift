@@ -13,7 +13,7 @@ public struct RaptorConfig {
     public var targets: [String]
     /// Canonical paths pinned to the top of the dir picker.
     public var pins: [String]
-    /// Default agent launched into new worktrees: "pi", "codex", or "none".
+    /// Default agent launched into new worktrees: "pi", "claude", "codex", or "none".
     public var agent: String
     /// Default agent model (Pi: model id; Codex: model id). Empty = tool default.
     public var agentModel: String
@@ -31,7 +31,7 @@ public struct RaptorConfig {
         agent: String = "pi",
         agentModel: String = "",
         agentReasoning: String = "",
-        agents: [String] = ["pi", "codex"]
+        agents: [String] = ["pi", "claude", "codex"]
     ) {
         self.worktreeRoot = worktreeRoot ?? (RaptorPaths.home() + "/Workspace/worktrees")
         self.slugLen = slugLen
@@ -54,6 +54,13 @@ public struct RaptorConfig {
         let list = agents.isEmpty ? RaptorConfig.default().agents : agents
         var seen = Set<String>()
         return list.filter { $0 != "none" && !$0.isEmpty && seen.insert($0).inserted }
+    }
+
+    /// Agents the instant launcher tries in order: the saved default first,
+    /// then the form's choices. The first one installed is launched.
+    public func instantAgentCandidates() -> [String] {
+        var seen = Set<String>()
+        return ([agent] + agentChoices()).filter { $0 != "none" && !$0.isEmpty && seen.insert($0).inserted }
     }
 
     /// Shared target order and context requirements. Targets needing an origin

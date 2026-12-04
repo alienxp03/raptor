@@ -328,7 +328,9 @@ func decodeLauncherItem(_ value: JSONValue) -> LauncherItem? {
         }
     }
     return LauncherItem(
-        kind: str("kind"), id: str("id"), path: str("path"), sessionID: str("session_id"),
+        kind: str("kind"), id: str("kind") == "dir"
+            ? Catalog.directoryID(host: str("host"), path: str("path"), local: bool("is_local")) : str("id"),
+        path: str("path"), sessionID: str("session_id"),
         label: str("label"), sessionLabel: str("session_label"), host: str("host"), active: bool("active"),
         local: bool("is_local"), pinned: bool("is_pinned"), pinSlot: pinSlot, state: str("state"), working: bool("working"),
         completionSources: sources)

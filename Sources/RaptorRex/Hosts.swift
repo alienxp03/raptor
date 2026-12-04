@@ -54,6 +54,13 @@ struct HostAppClient: Decodable {
     var infoKind: String
     var infoLabel: String
 
+    init(clientID: String, infoKind: String, infoLabel: String, connectionState: String) {
+        self.clientID = clientID
+        self.infoKind = infoKind
+        self.infoLabel = infoLabel
+        self.connectionState = connectionState
+    }
+
     init(from decoder: Decoder) throws {
         let c = try decoder.container(keyedBy: CodingKeys.self)
         clientID = (try? c.decode(String.self, forKey: .clientID)) ?? ""
