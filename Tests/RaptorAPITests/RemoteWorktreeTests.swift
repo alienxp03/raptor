@@ -1,7 +1,7 @@
 import Foundation
 import RaptorConfig
 import RaptorExecx
-import RaptorRex
+@testable import RaptorRex
 import RaptorWorktree
 import XCTest
 @testable import RaptorAPI
@@ -91,6 +91,82 @@ final class RemoteWorktreeTests: APITestCase {
         let tree = try RemoteWorktree.createInstant(host: "devbox", facts: facts, names: ["crab"])
         XCTAssertEqual(tree.path, root + "/task repo.crab")
         XCTAssertEqual(RemoteWorktree.sessionLabel(facts, tree), "task-repo-crab")
+    }
+
+    /// From a linked worktree of a --separate-git-dir repository, the verified
+    /// sibling primary (dots in both names) is the main worktree: no
+    /// <metadata>.<branch> destinations, and labels match local session names.
+    func testSeparateGitDirLinkedWorktreeUsesTheSiblingPrimary() throws {
+        for shell in shells() {
+            useShell(shell)
+            let root = makeTempDir()
+            let repo = root + "/task.repo"
+            let linked = root + "/task.repo.otter.v2"
+            try FileManager.default.createDirectory(atPath: repo, withIntermediateDirectories: false)
+            // An unrelated repository named like a shorter prefix.
+            try FileManager.default.createDirectory(atPath: root + "/task", withIntermediateDirectories: false)
+            _ = try WorktreeKit.gitOut(dir: root + "/task", args: ["init", "-q", "-b", "main"])
+            for args in [
+                ["init", "-q", "-b", "main", "--separate-git-dir", root + "/external-metadata"],
+                ["-c", "user.name=t", "-c", "user.email=t@t", "-c", "commit.gpgsign=false", "commit", "-q", "--allow-empty", "-m", "start"],
+                ["worktree", "add", "-q", "-b", "otter", linked],
+            ] {
+                _ = try WorktreeKit.gitOut(dir: repo, args: args)
+            }
+            let real = URL(fileURLWithPath: root).resolvingSymlinksInPath().path
+            let facts = try RemoteWorktree.facts("devbox", linked, branch: "crab")
+            XCTAssertEqual(facts.main, real + "/task.repo", shell)
+            XCTAssertEqual(facts.worktrees.first?.path, real + "/task.repo", shell)
+            XCTAssertEqual(facts.worktrees.map(\.isMain), [true, false], shell)
+            XCTAssertEqual(facts.destination, real + "/task.repo.crab", shell)
+            XCTAssertNil(RemoteWorktree.validationError(facts, branch: "crab", base: "main"), shell)
+            let tree = try RemoteWorktree.createInstant(host: "devbox", facts: facts, names: ["crab"])
+            XCTAssertEqual(tree.path, real + "/task.repo.crab", shell)
+            XCTAssertEqual(RemoteWorktree.sessionLabel(facts, tree), "task.repo-crab", shell)
+            XCTAssertEqual(RemoteWorktree.sessionLabel(facts, Worktree(path: real + "/task.repo.otter.v2", branch: "otter")),
+                           Rex.sessionName("", linked), shell)
+            XCTAssertEqual(Rex.sessionName("", linked), "task.repo-otter.v2", shell)
+            XCTAssertEqual(Rex.sessionName("", tree.path), "task.repo-crab", shell)
+            XCTAssertFalse(FileManager.default.fileExists(atPath: root + "/external-metadata.crab"), shell)
+            XCTAssertThrowsError(try RemoteWorktree.remove(host: "devbox", dir: linked, path: real + "/task.repo"), shell)
+        }
+    }
+
+    /// No verifiable primary: creation is refused before Git runs, nothing
+    /// appears beside the metadata folder, and labels use the checkout folder.
+    func testUndiscoverableSeparateGitDirPrimaryRefusesCreation() throws {
+        useShell("/bin/sh")
+        let root = URL(fileURLWithPath: makeTempDir()).resolvingSymlinksInPath().path
+        let primary = root + "/custom-primary"
+        try FileManager.default.createDirectory(atPath: primary, withIntermediateDirectories: false)
+        for args in [
+            ["init", "-q", "-b", "main", "--separate-git-dir", root + "/external-metadata"],
+            ["-c", "user.name=t", "-c", "user.email=t@t", "-c", "commit.gpgsign=false", "commit", "-q", "--allow-empty", "-m", "start"],
+            ["worktree", "add", "-q", "-b", "otter", root + "/ledger.otter"],
+        ] {
+            _ = try WorktreeKit.gitOut(dir: primary, args: args)
+        }
+        _ = try? WorktreeKit.gitOut(dir: primary, args: ["config", "--unset-all", "core.worktree"])
+        let linked = root + "/ledger.otter"
+        let facts = try RemoteWorktree.facts("devbox", linked, branch: "crab")
+        XCTAssertEqual(facts.main, "")
+        XCTAssertEqual(facts.destination, "")
+        XCTAssertEqual(try RemoteWorktree.preview(host: "devbox", dir: linked, branch: "crab", base: "main").error,
+                       "cannot find the main checkout")
+        XCTAssertThrowsError(try RemoteWorktree.createInstant(host: "devbox", facts: facts, names: ["crab"])) { error in
+            XCTAssertTrue(String(describing: error).contains("cannot find the main checkout"))
+        }
+        XCTAssertThrowsError(try RemoteWorktree.create(host: "devbox", dir: linked, branch: "crab", base: "main"))
+        let entries = try FileManager.default.contentsOfDirectory(atPath: root)
+        XCTAssertEqual(entries.filter { $0.hasPrefix("external-metadata.") }, [])
+        XCTAssertEqual(WorktreeKit.list(repo: primary).count, 2)
+        let tree = Worktree(path: linked, branch: "otter")
+        XCTAssertEqual(RemoteWorktree.sessionLabel(facts, tree), "ledger.otter")
+        XCTAssertEqual(Rex.sessionName("", linked), "ledger.otter")
+        // From the primary itself the repository is fully known.
+        let fromPrimary = try RemoteWorktree.facts("devbox", primary, branch: "crab")
+        XCTAssertEqual(fromPrimary.main, primary)
+        XCTAssertEqual(fromPrimary.destination, root + "/custom-primary.crab")
     }
 
     func testMissingFolderAndNonRepositoryReportErrors() throws {

@@ -466,14 +466,60 @@ public extension Rex {
         return message
     }
 
-    /// Prints the checkout's top level, Git common dir, branch and Git dir, one
-    /// per line. Quoted like RemoteWorktree.script, so it survives any login shell.
-    static let checkoutScript = """
+    /// Shell functions shared by checkoutScript and RemoteWorktree.script, so
+    /// local and remote names and destinations agree. raptor_main prints the
+    /// repository's main checkout, given $top, $gitdir and $common, or nothing
+    /// when it cannot be verified. It never prints Git metadata that is not a
+    /// checkout (a --separate-git-dir folder) except for a genuine bare repo.
+    /// Git does not record where a --separate-git-dir repository's primary
+    /// checkout lives unless core.worktree is set, so from a linked worktree it
+    /// is found by the <repo>.<worktree> sibling convention and verified.
+    /// Avoids backslash-backslash and backslash-quote, like the scripts using it.
+    public static let mainCheckoutShell = """
+    raptor_canon() { [ -n "$1" ] && (cd -P -- "$1" 2>/dev/null && pwd -P); }
+    raptor_primary() (
+      [ -z "$3" ] || { GIT_DIR=$3; export GIT_DIR; }
+      cd -P -- "$1" 2>/dev/null || exit 1
+      here=$(pwd -P)
+      [ "$(raptor_canon "$(git rev-parse --show-toplevel 2>/dev/null)")" = "$here" ] || exit 1
+      g=$(raptor_canon "$(git rev-parse --path-format=absolute --git-dir 2>/dev/null)")
+      [ -n "$g" ] && [ "$g" = "$2" ] || exit 1
+      [ "$(raptor_canon "$(git rev-parse --path-format=absolute --git-common-dir 2>/dev/null)")" = "$g" ] || exit 1
+      printf '%s' "$here"
+    )
+    raptor_main() {
+      rm_common=$(raptor_canon "$common") && [ -n "$rm_common" ] || return 0
+      if [ "$(raptor_canon "$gitdir")" = "$rm_common" ]; then printf '%s' "$top"; return 0; fi
+      if [ "$(git config --file "$rm_common/config" --bool core.bare 2>/dev/null)" = true ]; then
+        printf '%s' "$rm_common"; return 0
+      fi
+      if [ "${rm_common##*/}" = .git ] && raptor_primary "${rm_common%/*}" "$rm_common"; then return 0; fi
+      rm_wt=$(cd -- "$rm_common" && { GIT_DIR=$rm_common git config --worktree core.worktree 2>/dev/null ||
+        GIT_DIR=$rm_common git config --local core.worktree 2>/dev/null; })
+      if [ -n "$rm_wt" ]; then
+        case $rm_wt in /*) ;; *) rm_wt=$rm_common/$rm_wt ;; esac
+        if raptor_primary "$rm_wt" "$rm_common" "$rm_common"; then return 0; fi
+      fi
+      rm_parent=${top%/*}; rm_p=${top##*/}; rm_found=; rm_n=0
+      while :; do
+        case $rm_p in ?*.*) rm_p=${rm_p%.*} ;; *) break ;; esac
+        if rm_c=$(raptor_primary "$rm_parent/$rm_p" "$rm_common"); then rm_found=$rm_c; rm_n=$((rm_n + 1)); fi
+      done
+      [ "$rm_n" = 1 ] && printf '%s' "$rm_found"
+      return 0
+    }
+
+    """
+
+    /// Prints the checkout's top level, main checkout (empty when it cannot be
+    /// verified) and branch, one per line. Quoted like RemoteWorktree.script,
+    /// so it survives any login shell.
+    static let checkoutScript = mainCheckoutShell + """
     cd -- "$1" 2>/dev/null || exit 0
     top=$(git rev-parse --show-toplevel 2>/dev/null) || exit 0
     common=$(git rev-parse --path-format=absolute --git-common-dir 2>/dev/null) || exit 0
     gitdir=$(git rev-parse --path-format=absolute --git-dir 2>/dev/null) || exit 0
-    printf '%s\\n%s\\n%s\\n%s\\n' "$top" "$common" "$(git branch --show-current 2>/dev/null)" "$gitdir"
+    printf '%s\\n%s\\n%s\\n' "$top" "$(raptor_main)" "$(git branch --show-current 2>/dev/null)"
     """
 
     /// Runs checkoutScript for a directory on the host; tests replace it.
@@ -498,23 +544,16 @@ public extension Rex {
     }
 
     /// New session name for a directory on the host: <repo dir>-<worktree>
-    /// inside a Git checkout, else the folder name.
+    /// inside a Git checkout, else the folder name. A checkout whose main
+    /// checkout cannot be verified is named by its own folder
+    /// (RaptorPaths.sessionName's fallback), as RemoteWorktree.sessionLabel is.
     static func sessionName(_ host: String, _ dir: String) -> String {
         let lines = (checkoutRunner(host, dir) ?? "").split(separator: "\n", omittingEmptySubsequences: false).map(String.init)
-        guard lines.count >= 2, lines[0].hasPrefix("/"), lines[1].hasPrefix("/") else {
+        guard lines.count >= 2, lines[0].hasPrefix("/") else {
             return RaptorPaths.basename(dir)
         }
-        return RaptorPaths.sessionName(main: mainCheckout(top: lines[0], common: lines[1], gitDir: lines.count > 3 ? lines[3] : ""),
+        return RaptorPaths.sessionName(main: lines[1].hasPrefix("/") ? lines[1] : "",
                                        worktree: lines[0], branch: lines.count > 2 ? lines[2] : "")
-    }
-
-    /// The main checkout of a repository, seen from one of its checkouts. The
-    /// primary checkout owns the common Git dir, wherever that lives (git init
-    /// --separate-git-dir), so it is its own main. A linked worktree's main is
-    /// the folder holding .git, or the bare repository itself.
-    static func mainCheckout(top: String, common: String, gitDir: String) -> String {
-        if !gitDir.isEmpty, gitDir == common { return top }
-        return RaptorPaths.basename(common) == ".git" ? (common as NSString).deletingLastPathComponent : common
     }
 
     /// Per-call budget for finding a directory's session; a slow host must not

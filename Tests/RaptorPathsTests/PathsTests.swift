@@ -24,6 +24,10 @@ final class PathsTests: XCTestCase {
         XCTAssertEqual(RaptorPaths.sessionName(main: "/src/app", worktree: "/wt/review", branch: "fix/a b"), "app-review")
         XCTAssertEqual(RaptorPaths.sessionName(main: "/src/app", worktree: "/src/app", branch: ""), "app-main")
         XCTAssertEqual(RaptorPaths.sessionName(main: "/src/app.git", worktree: "/src/app.oak", branch: "oak"), "app-oak")
+        XCTAssertEqual(RaptorPaths.sessionName(main: "/src/my.app", worktree: "/src/my.app.v1.2", branch: "v1"), "my.app-v1.2")
+        // Unverified main checkout: the checkout's own folder, nothing borrowed.
+        XCTAssertEqual(RaptorPaths.sessionName(main: "", worktree: "/src/Ledger.Otter/", branch: "otter"), "ledger.otter")
+        XCTAssertEqual(RaptorPaths.sessionName(main: "", worktree: "", branch: "otter"), "otter")
     }
 
     func testBasenameTrimsTrailingSlash() {

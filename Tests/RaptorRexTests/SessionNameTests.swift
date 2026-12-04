@@ -42,11 +42,84 @@ final class SessionNameTests: XCTestCase {
         XCTAssertEqual(Rex.sessionName("", root + "/shop.feature"), "shop-feature")
     }
 
-    func testMainCheckout() {
-        XCTAssertEqual(Rex.mainCheckout(top: "/src/ledger", common: "/meta", gitDir: "/meta"), "/src/ledger")
-        XCTAssertEqual(Rex.mainCheckout(top: "/src/shop.otter", common: "/src/shop/.git", gitDir: "/src/shop/.git/worktrees/otter"), "/src/shop")
-        XCTAssertEqual(Rex.mainCheckout(top: "/src/shop.x", common: "/src/shop.git", gitDir: "/src/shop.git/worktrees/x"), "/src/shop.git")
-        // Older checkout scripts reported no Git dir: keep the common-dir rule.
-        XCTAssertEqual(Rex.mainCheckout(top: "/src/shop", common: "/src/shop/.git", gitDir: ""), "/src/shop")
+    /// A linked worktree of a --separate-git-dir repository: Git lists the
+    /// metadata folder as the main worktree, but the session is named after
+    /// the verified sibling primary checkout, dots in either name included.
+    /// The temp root is left unresolved (/var -> /private/var on macOS).
+    func testSeparateGitDirLinkedWorktreeFindsTheSiblingPrimary() throws {
+        let root = NSTemporaryDirectory() + "raptor-name-\(UUID().uuidString)"
+        defer { try? FileManager.default.removeItem(atPath: root) }
+        for dir in ["ledger", "my.app", "my"] {
+            try FileManager.default.createDirectory(atPath: root + "/" + dir, withIntermediateDirectories: true)
+        }
+        try git(root + "/ledger", "init", "-q", "-b", "main", "--separate-git-dir", root + "/external-metadata")
+        try git(root + "/ledger", "commit", "-q", "--allow-empty", "-m", "init")
+        try git(root + "/ledger", "worktree", "add", "-q", "-b", "otter", root + "/ledger.otter")
+        XCTAssertEqual(Rex.sessionName("", root + "/ledger.otter"), "ledger-otter")
+        XCTAssertEqual(Rex.sessionName("", root + "/ledger"), "ledger-main")
+
+        // An unrelated repository named like a shorter prefix is not the primary.
+        try git(root + "/my", "init", "-q", "-b", "main")
+        try git(root + "/my", "commit", "-q", "--allow-empty", "-m", "init")
+        try git(root + "/my.app", "init", "-q", "-b", "main", "--separate-git-dir", root + "/app.meta")
+        try git(root + "/my.app", "commit", "-q", "--allow-empty", "-m", "init")
+        try git(root + "/my.app", "worktree", "add", "-q", "-b", "feat", root + "/my.app.feat.x")
+        XCTAssertEqual(Rex.sessionName("", root + "/my.app.feat.x"), "my.app-feat.x")
+    }
+
+    /// No verifiable primary: neither the metadata folder nor a same-named
+    /// sibling (unrelated, or another linked worktree) names the session;
+    /// the checkout's own folder does.
+    func testUndiscoverablePrimaryFallsBackToTheCheckoutFolder() throws {
+        let root = URL(fileURLWithPath: NSTemporaryDirectory()).appendingPathComponent("raptor-name-\(UUID().uuidString)")
+            .resolvingSymlinksInPath().path
+        defer { try? FileManager.default.removeItem(atPath: root) }
+        try FileManager.default.createDirectory(atPath: root + "/custom-primary", withIntermediateDirectories: true)
+        try git(root + "/custom-primary", "init", "-q", "-b", "main", "--separate-git-dir", root + "/external-metadata")
+        try git(root + "/custom-primary", "commit", "-q", "--allow-empty", "-m", "init")
+        // No core.worktree to recover the primary from (exits 5 when already unset).
+        _ = try Rex.runCmd(dir: root + "/custom-primary", timeout: 15, name: "git", args: ["config", "--unset-all", "core.worktree"])
+        // A linked worktree of the same repository sits where the primary would.
+        try git(root + "/custom-primary", "worktree", "add", "-q", "-b", "tools", root + "/tools")
+        try git(root + "/custom-primary", "worktree", "add", "-q", "-b", "otter", root + "/tools.otter")
+        XCTAssertEqual(Rex.sessionName("", root + "/tools.otter"), "tools.otter")
+        XCTAssertEqual(Rex.sessionName("", root + "/tools"), "tools")
+        XCTAssertEqual(Rex.sessionName("", root + "/custom-primary"), "custom-primary-main")
+    }
+
+    /// core.worktree, when Git honours it for the main worktree, locates the
+    /// primary even when it does not follow the naming convention.
+    func testCoreWorktreeLocatesTheCustomPrimary() throws {
+        let root = URL(fileURLWithPath: NSTemporaryDirectory()).appendingPathComponent("raptor-name-\(UUID().uuidString)")
+            .resolvingSymlinksInPath().path
+        defer { try? FileManager.default.removeItem(atPath: root) }
+        try FileManager.default.createDirectory(atPath: root + "/primary", withIntermediateDirectories: true)
+        try git(root + "/primary", "init", "-q", "-b", "main", "--separate-git-dir", root + "/external-metadata")
+        try git(root + "/primary", "commit", "-q", "--allow-empty", "-m", "init")
+        try git(root + "/primary", "config", "extensions.worktreeConfig", "true")
+        try git(root + "/primary", "config", "--worktree", "core.worktree", root + "/primary")
+        try git(root + "/primary", "worktree", "add", "-q", "-b", "otter", root + "/elsewhere")
+        XCTAssertEqual(Rex.sessionName("", root + "/elsewhere"), "primary-elsewhere")
+        XCTAssertEqual(Rex.sessionName("", root + "/primary"), "primary-main")
+    }
+
+    private func git(_ dir: String, _ args: String...) throws {
+        let r = try Rex.runCmd(dir: dir, timeout: 15, name: "git",
+                               args: ["-c", "user.name=t", "-c", "user.email=t@t", "-c", "commit.gpgsign=false"] + args)
+        XCTAssertEqual(r.code, 0, r.stderr)
+    }
+
+    func testCheckoutScriptLinesNameTheSession() {
+        let saved = Rex.checkoutRunner
+        defer { Rex.checkoutRunner = saved }
+        Rex.checkoutRunner = { _, _ in "/src/shop.otter\n/src/shop\notter\n" }
+        XCTAssertEqual(Rex.sessionName("", "/src/shop.otter"), "shop-otter")
+        Rex.checkoutRunner = { _, _ in "/src/shop.x\n/src/shop.git\nx\n" }
+        XCTAssertEqual(Rex.sessionName("", "/src/shop.x"), "shop-x")
+        // Unverified main: the checkout's folder, never Git metadata.
+        Rex.checkoutRunner = { _, _ in "/src/ledger.otter\n\notter\n" }
+        XCTAssertEqual(Rex.sessionName("", "/src/ledger.otter"), "ledger.otter")
+        Rex.checkoutRunner = { _, _ in nil }
+        XCTAssertEqual(Rex.sessionName("", "/src/plain"), "plain")
     }
 }

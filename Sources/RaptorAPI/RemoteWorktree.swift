@@ -35,7 +35,12 @@ enum RemoteWorktree {
     /// What one SSH round trip reports about the repository.
     struct Facts: Equatable {
         var top = ""
-        /// Registered worktrees, main checkout first.
+        /// The verified main checkout (or bare repository); empty when it
+        /// cannot be found, e.g. a --separate-git-dir primary that does not
+        /// follow the <repo>.<worktree> convention and has no core.worktree.
+        var main = ""
+        /// Registered worktrees, main checkout first. When main is empty the
+        /// first entry is Git's own record, which may be a metadata folder.
         var worktrees: [Worktree] = []
         var branches: [String] = []
         var current = ""
@@ -49,7 +54,7 @@ enum RemoteWorktree {
     /// One script serves every operation. It avoids \\ and \' so that it
     /// survives any login shell's single quotes, fish included.
     /// Usage: sh -c SCRIPT raptor <mode> <dir> [args...]
-    static let script = """
+    static let script = Rex.mainCheckoutShell + """
     mode=$1; dir=$2
     cd -- "$dir" 2>/dev/null || { printf 'folder not found: %s\\n' "$dir" >&2; exit 3; }
     top=$(git rev-parse --show-toplevel 2>/dev/null) || { printf 'not a git repository: %s\\n' "$dir" >&2; exit 4; }
@@ -88,21 +93,27 @@ enum RemoteWorktree {
       exit 5 ;;
     esac
     printf 'top\\t%s\\n' "$top"
-    # The primary checkout owns the common Git dir. With git init
-    # --separate-git-dir, worktree list names that metadata folder instead.
-    if [ "$(git rev-parse --path-format=absolute --git-dir)" = "$(git rev-parse --path-format=absolute --git-common-dir)" ]; then main=$top
-    else main=$(git worktree list --porcelain | sed -n '1s/^worktree //p'); fi
+    # With git init --separate-git-dir, worktree list names the metadata
+    # folder as the main worktree; report the verified main checkout instead,
+    # or keep Git's entry (for the isMain guard) when it cannot be verified.
+    common=$(git rev-parse --path-format=absolute --git-common-dir) || exit 4
+    gitdir=$(git rev-parse --path-format=absolute --git-dir) || exit 4
+    main=$(raptor_main)
+    [ -z "$main" ] || printf 'main\\t%s\\n' "$main"
     first=1
     git worktree list --porcelain | while IFS= read -r line; do
       case $line in
       "worktree "*)
-        if [ -n "$first" ]; then printf 'wt\\t%s\\n' "$main"; first=; else printf 'wt\\t%s\\n' "${line#worktree }"; fi ;;
+        if [ -n "$first" ] && [ -n "$main" ]; then printf 'wt\\t%s\\n' "$main"; else printf 'wt\\t%s\\n' "${line#worktree }"; fi
+        first= ;;
       "branch refs/heads/"*) printf 'wtbranch\\t%s\\n' "${line#branch refs/heads/}" ;;
       esac
     done
     git for-each-ref --format='ref%09%(refname:strip=2)%09%(HEAD)' refs/heads/
     [ "$mode" = check ] || exit 0
     git check-ref-format --branch "$3" >/dev/null 2>&1 && printf 'refok\\t1\\n'
+    # No destination without a verified main checkout: never beside metadata.
+    [ -n "$main" ] || exit 0
     dest="${main%/*}/${main##*/}.$(printf '%s' "$3" | tr / -)"
     printf 'dest\\t%s\\n' "$dest"
     if [ -e "$dest" ] || [ -L "$dest" ]; then printf 'exists\\t1\\n'; fi
@@ -152,6 +163,7 @@ enum RemoteWorktree {
             guard fields.count >= 2 else { continue }
             switch fields[0] {
             case "top": facts.top = fields[1]
+            case "main": facts.main = fields[1]
             case "wt": facts.worktrees.append(Worktree(path: fields[1], isMain: facts.worktrees.isEmpty))
             case "wtbranch":
                 if !facts.worktrees.isEmpty { facts.worktrees[facts.worktrees.count - 1].branch = fields[1] }
@@ -272,8 +284,8 @@ enum RemoteWorktree {
     }
 
     static func createInstant(host: String, facts: Facts, names: [String]) throws -> Worktree {
-        guard let main = facts.worktrees.first else { throw MessageError("cannot find the main checkout") }
-        let prefix = main.path + "."
+        guard !facts.main.isEmpty else { throw mainNotFound(host: host, facts: facts) }
+        let prefix = facts.main + "."
         let blocked = Set(facts.branches.compactMap { $0.split(separator: "/").first.map(String.init) })
         let registered = Set(facts.worktrees.map(\.path))
         let available = names.filter { !blocked.contains($0) && !registered.contains(prefix + $0) }
@@ -285,8 +297,17 @@ enum RemoteWorktree {
         throw MessageError("invalid Git worktree response; inspect \(facts.top) on \(host) before retrying")
     }
 
+    /// Rex.sessionName's rule: <repo>-<worktree>, or the checkout's own folder
+    /// when the main checkout cannot be verified.
     static func sessionLabel(_ facts: Facts, _ tree: Worktree) -> String {
-        RaptorPaths.sessionName(main: facts.worktrees.first?.path ?? facts.top, worktree: tree.path, branch: tree.branch)
+        RaptorPaths.sessionName(main: facts.main, worktree: tree.path, branch: tree.branch)
+    }
+
+    /// Git records no primary checkout for a --separate-git-dir repository
+    /// (unless core.worktree is set), so new worktrees have no safe place.
+    static func mainNotFound(host: String, facts: Facts) -> MessageError {
+        MessageError("cannot find the main checkout of \(facts.top) on \(host): its Git metadata lives elsewhere; "
+            + "keep the main checkout beside its worktrees as <repo> and <repo>.<worktree>, or set core.worktree")
     }
 
     private static func openAgent(host: String, tree: Worktree, label: String, agent: String) throws -> String {
