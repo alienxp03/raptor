@@ -491,7 +491,7 @@ public extension Rex {
       rm_common=$(raptor_canon "$common") && [ -n "$rm_common" ] || return 0
       if [ "$(raptor_canon "$gitdir")" = "$rm_common" ]; then printf '%s' "$top"; return 0; fi
       if [ "$(git config --file "$rm_common/config" --bool core.bare 2>/dev/null)" = true ]; then
-        printf '%s' "$rm_common"; return 0
+        printf '%s' "${rm_common%/.git}"; return 0
       fi
       if [ "${rm_common##*/}" = .git ] && raptor_primary "${rm_common%/*}" "$rm_common"; then return 0; fi
       rm_wt=$(cd -- "$rm_common" && { GIT_DIR=$rm_common git config --worktree core.worktree 2>/dev/null ||

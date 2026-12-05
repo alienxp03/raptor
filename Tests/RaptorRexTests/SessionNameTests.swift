@@ -40,6 +40,11 @@ final class SessionNameTests: XCTestCase {
         try git(root, "clone", "-q", "--bare", root + "/ledger", root + "/shop.git")
         try git(root + "/shop.git", "worktree", "add", "-q", "-b", "feature", root + "/shop.feature")
         XCTAssertEqual(Rex.sessionName("", root + "/shop.feature"), "shop-feature")
+
+        let nestedBare = root + "/catalog/.git"
+        try git(root, "clone", "-q", "--bare", root + "/ledger", nestedBare)
+        try git(nestedBare, "worktree", "add", "-q", "-b", "fix", root + "/catalog.fix")
+        XCTAssertEqual(Rex.sessionName("", root + "/catalog.fix"), "catalog-fix")
     }
 
     /// A linked worktree of a --separate-git-dir repository: Git lists the

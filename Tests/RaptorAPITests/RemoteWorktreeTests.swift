@@ -1,7 +1,7 @@
 import Foundation
 import RaptorConfig
 import RaptorExecx
-@testable import RaptorRex
+import RaptorRex
 import RaptorWorktree
 import XCTest
 @testable import RaptorAPI
