@@ -473,7 +473,8 @@ public extension Rex {
     /// checkout (a --separate-git-dir folder) except for a genuine bare repo.
     /// Git does not record where a --separate-git-dir repository's primary
     /// checkout lives unless core.worktree is set, so from a linked worktree it
-    /// is found by the <repo>.<worktree> sibling convention and verified.
+    /// is found from a <repo>/.worktrees/<worktree> path or by the older
+    /// <repo>.<worktree> sibling convention, and verified.
     /// Avoids backslash-backslash and backslash-quote, like the scripts using it.
     public static let mainCheckoutShell = """
     raptor_canon() { [ -n "$1" ] && (cd -P -- "$1" 2>/dev/null && pwd -P); }
@@ -500,6 +501,9 @@ public extension Rex {
         case $rm_wt in /*) ;; *) rm_wt=$rm_common/$rm_wt ;; esac
         if raptor_primary "$rm_wt" "$rm_common" "$rm_common"; then return 0; fi
       fi
+      case $top in */.worktrees/?*)
+        if raptor_primary "${top%/.worktrees/*}" "$rm_common"; then return 0; fi ;;
+      esac
       rm_parent=${top%/*}; rm_p=${top##*/}; rm_found=; rm_n=0
       while :; do
         case $rm_p in ?*.*) rm_p=${rm_p%.*} ;; *) break ;; esac

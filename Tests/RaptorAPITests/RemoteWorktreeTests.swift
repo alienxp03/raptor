@@ -47,8 +47,7 @@ final class RemoteWorktreeTests: APITestCase {
             XCTAssertEqual(info.baseBranch, "main", shell)
             XCTAssertFalse(info.suggestedBranch.isEmpty, shell)
 
-            let name = (repo as NSString).lastPathComponent
-            let expected = (repo as NSString).deletingLastPathComponent + "/" + name + ".feat-it's"
+            let expected = repo + "/.worktrees/feat-it's"
             let preview = try RemoteWorktree.preview(host: "devbox", dir: repo, branch: "feat/it's", base: "main")
             XCTAssertEqual(preview.path, expected, shell)
             XCTAssertEqual(preview.error, "", shell)
@@ -63,11 +62,18 @@ final class RemoteWorktreeTests: APITestCase {
             let created = try RemoteWorktree.create(host: "devbox", dir: sub, branch: "feat/it's", base: "main")
             XCTAssertEqual(created, expected, shell)
             XCTAssertTrue(WorktreeKit.list(repo: repo).contains { $0.path == expected && $0.branch == "feat/it's" }, shell)
+            // The nested worktree folder stays out of the main checkout's status.
+            XCTAssertEqual(try WorktreeKit.gitOut(dir: repo, args: ["status", "--porcelain", "--untracked-files=all"])
+                .split(separator: "\n").filter { $0.contains(".worktrees") }, [], shell)
+            let again = try RemoteWorktree.create(host: "devbox", dir: repo, branch: "again", base: "main")
+            XCTAssertEqual(try readFile(repo + "/.git/info/exclude").components(separatedBy: "\n")
+                .filter { $0 == "/.worktrees/" }.count, 1, shell)
             // The branch now exists, so another create is refused before git runs.
             XCTAssertThrowsError(try RemoteWorktree.create(host: "devbox", dir: repo, branch: "feat/it's", base: "main"))
 
             XCTAssertThrowsError(try RemoteWorktree.remove(host: "devbox", dir: repo, path: repo), "main checkout is protected")
             try RemoteWorktree.remove(host: "devbox", dir: repo, path: expected)
+            try RemoteWorktree.remove(host: "devbox", dir: repo, path: again)
             XCTAssertFalse(WorktreeKit.list(repo: repo).contains { $0.path == expected }, shell)
         }
     }
@@ -87,9 +93,10 @@ final class RemoteWorktreeTests: APITestCase {
         }
         let facts = try RemoteWorktree.facts("devbox", repo, branch: "otter")
         XCTAssertEqual(facts.worktrees.first?.path, repo)
-        XCTAssertEqual(facts.destination, root + "/task repo.otter")
+        XCTAssertEqual(facts.destination, repo + "/.worktrees/otter")
         let tree = try RemoteWorktree.createInstant(host: "devbox", facts: facts, names: ["crab"])
-        XCTAssertEqual(tree.path, root + "/task repo.crab")
+        XCTAssertEqual(tree.path, repo + "/.worktrees/crab")
+        XCTAssertTrue(try readFile(root + "/external-metadata/info/exclude").contains("/.worktrees/"))
         XCTAssertEqual(RemoteWorktree.sessionLabel(facts, tree), "task-repo-crab")
     }
 
@@ -118,10 +125,14 @@ final class RemoteWorktreeTests: APITestCase {
             XCTAssertEqual(facts.main, real + "/task.repo", shell)
             XCTAssertEqual(facts.worktrees.first?.path, real + "/task.repo", shell)
             XCTAssertEqual(facts.worktrees.map(\.isMain), [true, false], shell)
-            XCTAssertEqual(facts.destination, real + "/task.repo.crab", shell)
+            XCTAssertEqual(facts.destination, real + "/task.repo/.worktrees/crab", shell)
             XCTAssertNil(RemoteWorktree.validationError(facts, branch: "crab", base: "main"), shell)
             let tree = try RemoteWorktree.createInstant(host: "devbox", facts: facts, names: ["crab"])
-            XCTAssertEqual(tree.path, real + "/task.repo.crab", shell)
+            XCTAssertEqual(tree.path, real + "/task.repo/.worktrees/crab", shell)
+            // From the nested worktree, the primary is still found and verified.
+            let nested = try RemoteWorktree.facts("devbox", tree.path, branch: "seal")
+            XCTAssertEqual(nested.main, real + "/task.repo", shell)
+            XCTAssertEqual(nested.destination, real + "/task.repo/.worktrees/seal", shell)
             XCTAssertEqual(RemoteWorktree.sessionLabel(facts, tree), "task.repo-crab", shell)
             XCTAssertEqual(RemoteWorktree.sessionLabel(facts, Worktree(path: real + "/task.repo.otter.v2", branch: "otter")),
                            Rex.sessionName("", linked), shell)
@@ -166,7 +177,7 @@ final class RemoteWorktreeTests: APITestCase {
         // From the primary itself the repository is fully known.
         let fromPrimary = try RemoteWorktree.facts("devbox", primary, branch: "crab")
         XCTAssertEqual(fromPrimary.main, primary)
-        XCTAssertEqual(fromPrimary.destination, root + "/custom-primary.crab")
+        XCTAssertEqual(fromPrimary.destination, primary + "/.worktrees/crab")
     }
 
     func testMissingFolderAndNonRepositoryReportErrors() throws {
@@ -202,13 +213,13 @@ final class RemoteWorktreeTests: APITestCase {
         useShell("/bin/sh")
         let repo = try fixtureRepo(env)
         _ = try WorktreeKit.gitOut(dir: repo, args: ["branch", "oak/topic"])
-        try put(repo + ".elm/keep", "original")
+        try put(repo + "/.worktrees/elm/keep", "original")
         let facts = try RemoteWorktree.facts("devbox", repo)
         // Another invocation has claimed this name since the snapshot.
         _ = try WorktreeKit.gitOut(dir: repo, args: ["branch", "ash"])
         let tree = try RemoteWorktree.createInstant(host: "devbox", facts: facts, names: ["oak", "elm", "ash", "fir"])
-        XCTAssertEqual(tree, Worktree(path: repo + ".fir", branch: "fir"))
-        XCTAssertEqual(try readFile(repo + ".elm/keep"), "original")
+        XCTAssertEqual(tree, Worktree(path: repo + "/.worktrees/fir", branch: "fir"))
+        XCTAssertEqual(try readFile(repo + "/.worktrees/elm/keep"), "original")
         XCTAssertThrowsError(try RemoteWorktree.createInstant(host: "devbox", facts: facts, names: ["elm", "fir"]))
     }
 

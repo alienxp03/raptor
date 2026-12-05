@@ -30,7 +30,8 @@ public enum RemoteTask {
     }
 }
 
-/// Remote worktrees use Git over SSH and Worktrunk's default destination template.
+/// Remote worktrees use Git over SSH and are created inside the main checkout,
+/// at <main>/.worktrees/<branch>, with the folder excluded from Git status.
 enum RemoteWorktree {
     /// What one SSH round trip reports about the repository.
     struct Facts: Equatable {
@@ -59,8 +60,16 @@ enum RemoteWorktree {
     cd -- "$dir" 2>/dev/null || { printf 'folder not found: %s\\n' "$dir" >&2; exit 3; }
     top=$(git rev-parse --show-toplevel 2>/dev/null) || { printf 'not a git repository: %s\\n' "$dir" >&2; exit 4; }
     cd -- "$top" || exit 3
+    # Worktrees live in <main>/.worktrees; keep that folder out of git status.
+    raptor_exclude() {
+      rx=$(git rev-parse --path-format=absolute --git-common-dir 2>/dev/null) || return 0
+      rx=$rx/info/exclude
+      grep -qx '/.worktrees/' "$rx" 2>/dev/null && return 0
+      mkdir -p -- "${rx%/*}" 2>/dev/null && printf '%s\\n' /.worktrees/ >> "$rx" 2>/dev/null
+      return 0
+    }
     case $mode in
-    add) exec git worktree add -b "$3" -- "$4" "$5" ;;
+    add) raptor_exclude; exec git worktree add -b "$3" -- "$4" "$5" ;;
     remove) exec git worktree remove -- "$3" ;;
     resume)
       common=$(git rev-parse --path-format=absolute --git-common-dir) || exit 4
@@ -71,6 +80,7 @@ enum RemoteWorktree {
     instant-add)
       prefix=$3; shift 3
       head=$(git rev-parse --verify "HEAD^{commit}") || exit 4
+      raptor_exclude
       for name; do
         dest=$prefix$name
         if [ -e "$dest" ] || [ -L "$dest" ]; then continue; fi
@@ -114,7 +124,7 @@ enum RemoteWorktree {
     git check-ref-format --branch "$3" >/dev/null 2>&1 && printf 'refok\\t1\\n'
     # No destination without a verified main checkout: never beside metadata.
     [ -n "$main" ] || exit 0
-    dest="${main%/*}/${main##*/}.$(printf '%s' "$3" | tr / -)"
+    dest="$main/.worktrees/$(printf '%s' "$3" | tr / -)"
     printf 'dest\\t%s\\n' "$dest"
     if [ -e "$dest" ] || [ -L "$dest" ]; then printf 'exists\\t1\\n'; fi
     """
@@ -285,7 +295,7 @@ enum RemoteWorktree {
 
     static func createInstant(host: String, facts: Facts, names: [String]) throws -> Worktree {
         guard !facts.main.isEmpty else { throw mainNotFound(host: host, facts: facts) }
-        let prefix = facts.main + "."
+        let prefix = facts.main + "/.worktrees/"
         let blocked = Set(facts.branches.compactMap { $0.split(separator: "/").first.map(String.init) })
         let registered = Set(facts.worktrees.map(\.path))
         let available = names.filter { !blocked.contains($0) && !registered.contains(prefix + $0) }
