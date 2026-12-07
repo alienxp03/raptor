@@ -18,21 +18,9 @@ class Raptor < Formula
 
   def install
     if build.stable?
-      # Homebrew stages url downloads as bare files in HOMEBREW_CACHE;
-      # unzip the release archive into the buildpath ourselves.
-      patterns = [
-        HOMEBREW_CACHE.join("downloads/*Raptor-#{version}-universal.zip"),
-        HOMEBREW_CACHE.join("*Raptor-#{version}-universal.zip"),
-        HOMEBREW_CACHE.join("downloads/*raptor-#{version}-universal.zip"),
-        HOMEBREW_CACHE.join("*raptor-#{version}-universal.zip"),
-        HOMEBREW_CACHE.join("raptor--#{version}.zip"),
-      ]
-      zips = patterns.flat_map { |pattern| Dir.glob(pattern) }
-      raise "release archive for #{version} not found in HOMEBREW_CACHE" if zips.empty?
-      system "unzip", "-q", zips.first, "-d", buildpath
-      # The resh model ships a bare host/CLI binary and the Rex plugin.
-      bin.install buildpath/"raptor"
-      pkgshare.install buildpath/"init.lua"
+      # Homebrew expands the release archive and strips its enclosing directory.
+      bin.install "raptor"
+      pkgshare.install "init.lua", "raptor-worktrees.sh"
       return
     end
 
@@ -44,7 +32,7 @@ class Raptor < Formula
     system "bash", "scripts/build-macos.sh", "--arch", arch
 
     bin.install "dist/raptor"
-    pkgshare.install "dist/init.lua"
+    pkgshare.install "dist/init.lua", "dist/raptor-worktrees.sh"
   end
 
   def caveats
@@ -87,6 +75,7 @@ class Raptor < Formula
     # HEAD builds bake their commit suffix; stable bakes the version.
     assert_match(/^(#{Regexp.escape(version.to_s)}|HEAD-)/, shell_output("#{bin}/raptor version"))
     assert_predicate pkgshare/"init.lua", :file?
+    assert_predicate pkgshare/"raptor-worktrees.sh", :executable?
     assert_match "unknown method", pipe_output("#{bin}/raptor api",
                                                %Q({"id":1,"method":"__package_test__","params":{}}\n))
   end

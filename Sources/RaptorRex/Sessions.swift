@@ -309,23 +309,14 @@ public extension Rex {
 
     /// JumpOnHost activates a row that lives on another host. The app keeps one
     /// client per server; the remote client shares the origin client's label, so the
-    /// row is selected through that host's copy of the app. Server-side focus is
-    /// the fallback when no matching client answers.
+    /// row is selected through that host's copy of the app. With no client
+    /// context, this can also change the server's active window.
     static func jumpOnHost(_ host: String, _ entry: SessionEntry, _ clientID: String) throws {
         if host.isEmpty || host == localHostLabel {
             return try jump(entry, clientID)
         }
-        let client = appClientOn(host, clientLabel(clientID))
-        if !client.isEmpty {
-            var kv = ["session_id=" + entry.sessionID]
-            if entry.kind == "window" {
-                kv.append("window_id=" + entry.id)
-            }
-            do {
-                return try doOn(host, client, "session.select", kv: kv)
-            } catch {
-                // Fall through to server-side focus, like Go's err == nil check.
-            }
+        if !clientID.isEmpty {
+            return try selectRemoteApp(host, entry, clientLabel: clientLabel(clientID))
         }
         let windows = try? hostWindows(host, entry.sessionID)
         if windows == nil || windows!.isEmpty {
@@ -335,6 +326,21 @@ public extension Rex {
             return try focusWindow(host, entry.sessionID, entry.id)
         }
         return try focusRemoteWindow(host, windows!, entry)
+    }
+
+    /// Wait for the requesting app to acknowledge the switch.
+    static func selectRemoteApp(_ host: String, _ entry: SessionEntry, clientLabel: String) throws {
+        let windowID = entry.kind == "window" ? entry.id : ""
+        if selectViaChannel(host: host, clientLabel: clientLabel, sessionID: entry.sessionID, windowID: windowID) {
+            return
+        }
+        let client = appClientOn(host, clientLabel)
+        guard !client.isEmpty else {
+            throw RexError("Could not identify the requesting Rex app on \(host).")
+        }
+        var args = ["session_id=" + entry.sessionID]
+        if !windowID.isEmpty { args.append("window_id=" + windowID) }
+        try doOn(host, client, "session.select", kv: args)
     }
 
     static func focusWindow(_ host: String, _ sessionID: String, _ windowID: String) throws {
@@ -460,16 +466,171 @@ public extension Rex {
         return message
     }
 
-    /// CreateSessionOn reuses a host session by label or creates one at dir, then
-    /// returns the session id. The bool reports whether an existing session matched.
-    static func createSessionOn(_ host: String, _ dir: String) throws -> (id: String, existing: Bool) {
-        let name = RaptorPaths.basename(dir)
-        if let out = try? runOn(host, "ls", "--json"),
-           let data = decodeJSON(SessionsResponse.self, from: Data(out.utf8)) {
-            for session in data.sessions ?? [] where session.label == name {
-                return (session.sessionID, true)
+    /// Shell functions shared by checkoutScript and RemoteWorktree.script, so
+    /// local and remote names and destinations agree. raptor_main prints the
+    /// repository's main checkout, given $top, $gitdir and $common, or nothing
+    /// when it cannot be verified. It never prints Git metadata that is not a
+    /// checkout (a --separate-git-dir folder) except for a genuine bare repo.
+    /// Git does not record where a --separate-git-dir repository's primary
+    /// checkout lives unless core.worktree is set, so from a linked worktree it
+    /// is found from a <repo>/.worktrees/<worktree> path or by the older
+    /// <repo>.<worktree> sibling convention, and verified.
+    /// Avoids backslash-backslash and backslash-quote, like the scripts using it.
+    public static let mainCheckoutShell = """
+    raptor_canon() { [ -n "$1" ] && (cd -P -- "$1" 2>/dev/null && pwd -P); }
+    raptor_primary() (
+      [ -z "$3" ] || { GIT_DIR=$3; export GIT_DIR; }
+      cd -P -- "$1" 2>/dev/null || exit 1
+      here=$(pwd -P)
+      [ "$(raptor_canon "$(git rev-parse --show-toplevel 2>/dev/null)")" = "$here" ] || exit 1
+      g=$(raptor_canon "$(git rev-parse --path-format=absolute --git-dir 2>/dev/null)")
+      [ -n "$g" ] && [ "$g" = "$2" ] || exit 1
+      [ "$(raptor_canon "$(git rev-parse --path-format=absolute --git-common-dir 2>/dev/null)")" = "$g" ] || exit 1
+      printf '%s' "$here"
+    )
+    raptor_main() {
+      rm_common=$(raptor_canon "$common") && [ -n "$rm_common" ] || return 0
+      if [ "$(raptor_canon "$gitdir")" = "$rm_common" ]; then printf '%s' "$top"; return 0; fi
+      if [ "$(git config --file "$rm_common/config" --bool core.bare 2>/dev/null)" = true ]; then
+        printf '%s' "${rm_common%/.git}"; return 0
+      fi
+      if [ "${rm_common##*/}" = .git ] && raptor_primary "${rm_common%/*}" "$rm_common"; then return 0; fi
+      rm_wt=$(cd -- "$rm_common" && { GIT_DIR=$rm_common git config --worktree core.worktree 2>/dev/null ||
+        GIT_DIR=$rm_common git config --local core.worktree 2>/dev/null; })
+      if [ -n "$rm_wt" ]; then
+        case $rm_wt in /*) ;; *) rm_wt=$rm_common/$rm_wt ;; esac
+        if raptor_primary "$rm_wt" "$rm_common" "$rm_common"; then return 0; fi
+      fi
+      case $top in */.worktrees/?*)
+        if raptor_primary "${top%/.worktrees/*}" "$rm_common"; then return 0; fi ;;
+      esac
+      rm_parent=${top%/*}; rm_p=${top##*/}; rm_found=; rm_n=0
+      while :; do
+        case $rm_p in ?*.*) rm_p=${rm_p%.*} ;; *) break ;; esac
+        if rm_c=$(raptor_primary "$rm_parent/$rm_p" "$rm_common"); then rm_found=$rm_c; rm_n=$((rm_n + 1)); fi
+      done
+      [ "$rm_n" = 1 ] && printf '%s' "$rm_found"
+      return 0
+    }
+
+    """
+
+    /// Prints the checkout's top level, main checkout (empty when it cannot be
+    /// verified) and branch, one per line. Quoted like RemoteWorktree.script,
+    /// so it survives any login shell.
+    static let checkoutScript = mainCheckoutShell + """
+    cd -- "$1" 2>/dev/null || exit 0
+    top=$(git rev-parse --show-toplevel 2>/dev/null) || exit 0
+    common=$(git rev-parse --path-format=absolute --git-common-dir 2>/dev/null) || exit 0
+    gitdir=$(git rev-parse --path-format=absolute --git-dir 2>/dev/null) || exit 0
+    printf '%s\\n%s\\n%s\\n' "$top" "$(raptor_main)" "$(git branch --show-current 2>/dev/null)"
+    """
+
+    /// Runs checkoutScript for a directory on the host; tests replace it.
+    static var checkoutRunner: (_ host: String, _ dir: String) -> String? = { host, dir in
+        let local = host.isEmpty || host == localHostLabel
+        let args = ["-c", checkoutScript, "raptor", dir]
+        let result: ExecResult?
+        if local {
+            result = try? runCmd(dir: "", timeout: 5, name: "/bin/sh", args: args)
+        } else {
+            let remote = (["sh"] + args).map { "'" + $0.replacingOccurrences(of: "'", with: "'\"'\"'") + "'" }
+                .joined(separator: " ")
+            let control = RaptorPaths.home() + "/.ssh/raptor-%C"
+            result = try? runCmd(dir: "", timeout: 8, name: "ssh", args: [
+                "-o", "BatchMode=yes", "-o", "ConnectTimeout=4",
+                "-o", "ControlMaster=auto", "-o", "ControlPath=" + control, "-o", "ControlPersist=120",
+                host, remote,
+            ])
+        }
+        guard let result, result.code == 0 else { return nil }
+        return result.stdout
+    }
+
+    /// New session name for a directory on the host: <repo dir>-<worktree>
+    /// inside a Git checkout, else the folder name. A checkout whose main
+    /// checkout cannot be verified is named by its own folder
+    /// (RaptorPaths.sessionName's fallback), as RemoteWorktree.sessionLabel is.
+    static func sessionName(_ host: String, _ dir: String) -> String {
+        let lines = (checkoutRunner(host, dir) ?? "").split(separator: "\n", omittingEmptySubsequences: false).map(String.init)
+        guard lines.count >= 2, lines[0].hasPrefix("/") else {
+            return RaptorPaths.basename(dir)
+        }
+        return RaptorPaths.sessionName(main: lines[1].hasPrefix("/") ? lines[1] : "",
+                                       worktree: lines[0], branch: lines.count > 2 ? lines[2] : "")
+    }
+
+    /// Per-call budget for finding a directory's session; a slow host must not
+    /// stall opening it.
+    static let directoryLookupTimeout = 5
+
+    /// The host's session whose active window's focused pane is in dir. Labels
+    /// only order the search (with the folder name, for sessions named before
+    /// <repo>-<worktree>): a renamed session, or one named after a branch the
+    /// checkout has since left, is still found by its directory. Selecting a
+    /// session opens its active window, so only that pane's directory counts.
+    static func sessionForDirectory(_ host: String, _ dir: String, labels: [String] = []) throws -> String? {
+        let names = Set(labels + [RaptorPaths.basename(dir)])
+        let budget = directoryLookupTimeout
+        let listing = try runOnBounded(host, budget, "ls", "--json")
+        guard let listed = decodeJSON(SessionsResponse.self, from: Data(listing.utf8))?.sessions else {
+            throw RexError("could not read Rex session list")
+        }
+        let candidates = listed.filter { !$0.sessionID.isEmpty }
+        let sessions = candidates.filter { names.contains($0.label) } + candidates.filter { !names.contains($0.label) }
+        func directoryKey(_ path: String) -> String {
+            if host.isEmpty || host == localHostLabel {
+                return URL(fileURLWithPath: path).resolvingSymlinksInPath().standardizedFileURL.path
+            }
+            return path.count > 1 && path.hasSuffix("/") ? String(path.dropLast()) : path
+        }
+        let requested = directoryKey(dir)
+        // Check a few sessions at once, in priority order; the earliest match
+        // wins, and later checks are skipped once one is found. A probe that
+        // could not answer (transport, timeout, unparsable reply) leaves the
+        // question open: with no match, creating a session might duplicate it.
+        final class Probes: @unchecked Sendable {
+            let lock = NSLock()
+            var best = Int.max
+            var failure: Error?
+            func settled(before i: Int) -> Bool { lock.lock(); defer { lock.unlock() }; return best < i }
+            func match(_ i: Int) { lock.lock(); best = min(best, i); lock.unlock() }
+            func failed(_ error: Error) { lock.lock(); if failure == nil { failure = error }; lock.unlock() }
+        }
+        let probes = Probes()
+        let semaphore = DispatchSemaphore(value: sessionWindowWorkers)
+        let group = DispatchGroup()
+        let queue = DispatchQueue(label: "rex.sessionForDirectory", attributes: .concurrent)
+        for (i, session) in sessions.enumerated() {
+            semaphore.wait()
+            if probes.settled(before: i) { semaphore.signal(); break }
+            group.enter()
+            queue.async {
+                defer { semaphore.signal(); group.leave() }
+                guard !probes.settled(before: i) else { return }
+                do {
+                    let windows = try hostWindows(host, session.sessionID, timeout: budget)
+                    // No windows, or no single active pane: a valid "not here".
+                    guard let window = windows.first(where: \.active) ?? (windows.count == 1 ? windows[0] : nil),
+                          !window.focusedBlockID.isEmpty else { return }
+                    let cwd = try blockCwdChecked(session.sessionID, window.focusedBlockID, host: host, timeout: budget)
+                    if cwd.hasPrefix("/"), directoryKey(cwd) == requested { probes.match(i) }
+                } catch {
+                    probes.failed(error)
+                }
             }
         }
+        group.wait()
+        if probes.best < sessions.count { return sessions[probes.best].sessionID }
+        if let failure = probes.failure {
+            throw RexError("could not check whether a Rex session already shows \(dir)\(host.isEmpty ? "" : " on " + host); try again: \(shortHostError(failure))")
+        }
+        return nil
+    }
+
+    static func createSessionOn(_ host: String, _ dir: String) throws -> (id: String, existing: Bool) {
+        let name = sessionName(host, dir)
+        if let sid = try sessionForDirectory(host, dir, labels: [name]) { return (sid, true) }
         let out = try runOn(host, "new", "--json", "-c", dir, name)
         struct CreateResult: Decodable {
             var sessionID: String?
@@ -485,8 +646,7 @@ public extension Rex {
         return (sid, false)
     }
 
-    /// SelectOnHost switches the host's app client to a session, falling back to
-    /// server-side focus on that host.
+    /// SelectOnHost switches the host's app client to a session when supplied.
     static func selectOnHost(_ host: String, _ sessionID: String, _ clientID: String) throws {
         let entry = SessionEntry(kind: "session", id: sessionID, path: sessionID, sessionID: sessionID)
         return try jumpOnHost(host, entry, clientID)
@@ -560,13 +720,19 @@ extension Rex {
         return try focusWindow(host, entry.sessionID, active)
     }
 
-    static func hostWindows(_ host: String, _ sessionID: String) throws -> [APIWindow] {
-        let out = try apiCallOn(host, sessionID, "session.view", ["session_id": sessionID])
+    static func hostWindows(_ host: String, _ sessionID: String, timeout: Int? = nil) throws -> [APIWindow] {
+        let out: String
+        if let timeout {
+            out = try runOnBounded(host, timeout, ["api", "call", "-s", sessionID, "session.view", marshalSorted(["session_id": sessionID])])
+        } else {
+            out = try apiCallOn(host, sessionID, "session.view", ["session_id": sessionID])
+        }
         guard let view = decodeJSON(SessionViewResponse.self, from: Data(out.utf8)) else {
             throw RexError("could not parse the window list for \(sessionID)")
         }
         return view.windows.map {
-            APIWindow(windowID: $0.windowID, label: $0.label, focusedBlockID: $0.focusedBlockID)
+            APIWindow(windowID: $0.windowID, label: $0.label, focusedBlockID: $0.focusedBlockID,
+                      active: $0.windowID == view.activeWindowID)
         }
     }
 }

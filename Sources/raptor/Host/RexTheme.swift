@@ -25,6 +25,7 @@ struct ThemePayload: Codable, Equatable, Sendable {
     var ansi: [String]?
     var interfaceStyle: String?
     var ui: InterfacePalettePayload?
+    var textSize: Double?
 }
 
 // The palette both picker views paint with. Starts as the Rex-sampled dark
@@ -41,6 +42,13 @@ enum PickerPalette {
     static var stroke = Color.white.opacity(0.07)
     static var selectionOpacity = 0.18
     static var usesThemeTint = true
+    /// Picker zoom: Rex's interface text size relative to the 13pt default.
+    static var scale: CGFloat = 1
+
+    static func scale(forTextSize size: Double?) -> CGFloat {
+        guard let size, size > 0 else { return 1 }
+        return min(max(CGFloat(size) / 13, 0.85), 1.6)
+    }
 
     static func useFallback(dark: Bool) {
         isDark = dark
@@ -64,6 +72,7 @@ enum PickerPalette {
 
     @discardableResult static func apply(_ payload: ThemePayload) -> Bool {
         guard let background = (payload.ui?.background ?? payload.background).flatMap(hexColor) else { return false }
+        scale = scale(forTextSize: payload.textSize)
         isDark = payload.isDark ?? (hexLuma(background) < 0.5)
         self.background = background
         let nativeChrome = payload.ui != nil && payload.interfaceStyle != "useTheme"

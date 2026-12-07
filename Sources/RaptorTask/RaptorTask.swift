@@ -6,7 +6,7 @@ import RaptorRex
 import RaptorWorktree
 
 /// Namespace for the ported internal/task package: the noninteractive
-/// new-worktree → session → fresh Pi flow shared by the CLI and Rex action.
+/// new-worktree → session → fresh agent (Pi, Claude, or Codex) flow shared by the CLI and Rex action.
 public enum RaptorTask {}
 
 /// Start outcome. Session, window, and block IDs are
@@ -98,9 +98,10 @@ public extension RaptorTask {
         if ctx.client.isEmpty {
             throw fail(MessageError("no app client context; target the Rex app with -C"))
         }
-        guard let pi = lookPath("pi") else {
-            throw fail(MessageError("pi executable not found; install Pi on this host before creating a task"))
+        guard let agent = instantAgent(cfg) else {
+            throw fail(missingAgentError(cfg))
         }
+        let title = agentTitle(agent.name)
         let repo: String
         do {
             repo = try Catalog.resolveRepo(ctx, explicitRepo)
@@ -165,7 +166,7 @@ public extension RaptorTask {
         } catch {
             throw fail(error)
         }
-        var command = [pi]
+        var command = [agent.path]
         if pending {
             var prior = OpenResult()
             var resumed = false
@@ -193,14 +194,15 @@ public extension RaptorTask {
                 return result
             }
             do {
-                command = try Pullrequest.localStartup(path: tree.path, target: "task", after: pi)
+                command = try Pullrequest.localStartup(path: tree.path, target: "task", after: agent.path)
             } catch {
                 throw fail(error)
             }
         }
+        let sessionName = Rex.sessionName("", tree.path)
         let args = (inSession
             ? ["window", "new", "-s", ctx.session, tree.branch, "-c", tree.path, "--json", "--"]
-            : ["new", tree.branch, "-c", tree.path, "--json", "--"]) + command
+            : ["new", sessionName, "-c", tree.path, "--json", "--"]) + command
         var out = ""
         var createErr: (any Error)?
         do {
@@ -215,8 +217,10 @@ public extension RaptorTask {
         result.sessionID = inSession ? ctx.session : opened?.sessionID
         result.windowID = window?.windowID
         result.blockID = window?.blockIDs?.first
-        if createErr == nil, let sessionID = result.sessionID, !sessionID.isEmpty {
-            Rex.recordLauncherCreation("", sessionID, tree.branch, tree.path)
+        // A new session is published at once. Finishing in the bootstrap session
+        // publishes its new name only once the rename below succeeds.
+        if !inSession, createErr == nil, let sessionID = result.sessionID, !sessionID.isEmpty {
+            Rex.recordLauncherCreation("", sessionID, sessionName, tree.path)
         }
         let destination = OpenResult(path: tree.path, sessionID: result.sessionID, windowID: result.windowID, blockID: result.blockID)
         if pending {
@@ -227,19 +231,24 @@ public extension RaptorTask {
             }
         }
         if let err = createErr {
-            throw fail(MessageError("worktree preserved at \(tree.path) (\(tree.branch)); could not open Pi session: \(err); retry with task --resume PATH"))
+            throw fail(MessageError("worktree preserved at \(tree.path) (\(tree.branch)); could not open \(title) session: \(err); retry with task --resume PATH"))
         }
         if window == nil || (result.sessionID ?? "").isEmpty || (result.windowID ?? "").isEmpty || (pending && (result.blockID ?? "").isEmpty) {
             throw fail(MessageError("worktree preserved at \(tree.path); session creation response was invalid; inspect the session before retrying"))
         }
-        do {
-            if inSession {
-                _ = try taskRexRun(["session", "rename", ctx.session, tree.branch])
+        if inSession {
+            do {
+                _ = try taskRexRun(["session", "rename", ctx.session, sessionName])
+            } catch {
+                throw fail(MessageError("\(title) tab \(result.windowID ?? "") and worktree \(tree.path) were created in session \(ctx.session), but renaming it to \(sessionName) failed: \(error)"))
             }
+            Rex.recordLauncherCreation("", ctx.session, sessionName, tree.path)
+        }
+        do {
             try Rex.doAction(client: ctx.client, action: "session.select",
                              kv: ["session_id=" + (result.sessionID ?? ""), "window_id=" + (result.windowID ?? "")])
         } catch {
-            throw fail(MessageError("Pi session \(result.sessionID ?? "") and worktree \(tree.path) were created, but switching the app failed: \(error); select that session instead of creating another task"))
+            throw fail(MessageError("\(title) session \(result.sessionID ?? "") and worktree \(tree.path) were created, but switching the app failed: \(error); select that session instead of creating another task"))
         }
         if pending {
             do {

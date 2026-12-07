@@ -2,6 +2,7 @@ import XCTest
 import RaptorExecx
 import RaptorConfig
 import RaptorRex
+import RaptorPullrequest
 @testable import RaptorWorktree
 @testable import RaptorDispatch
 
@@ -61,6 +62,8 @@ final class DispatchTests: XCTestCase {
                     #!/bin/sh
                     case "$*" in
                       'ls --json') echo '{"sessions":[{"session_id":"target-session","label":"project"}]}' ;;
+                      'api call -s target-session session.view '*) echo '{"active_window_id":"w","windows":[{"window_id":"w","focused_block_id":"b"}]}' ;;
+                      'do -s target-session -b b '*) echo '/tmp/project' ;;
                       'window new '*) echo '{"window_id":"new-window"}' ;;
                       'split '*) echo '{"block_ids":["new-pane","origin-pane"]}' ;;
                       'api call '*session.describe_block*) echo '{"block":{"window_id":"new-window"}}' ;;
@@ -130,6 +133,62 @@ final class DispatchTests: XCTestCase {
                         XCTAssertEqual(recorded.paths, ["/tmp/zoxide-project"],
                                        "successful opens teach zoxide the directory")
                     }
+                }
+            }
+        }
+    }
+}
+
+extension DispatchTests {
+    /// Deferred dispatch never selects the waiting client; zoxide waits for the
+    /// queued confirmation, and here never asks for a switch.
+    func testDeferredDispatchLeavesSelectionToCaller() throws {
+        for (target, window) in [("session", nil), ("tab", "new-window"), ("pane_right", "new-window"), ("here", nil)] as [(String, String?)] {
+            subtest(target + "-deferred") {
+                let env = TestEnv()
+                defer { env.restore() }
+                let dir = try makeTempDir()
+                let log = dir + "/rex-calls"
+                env.set("XDG_CACHE_HOME", try makeTempDir())
+                env.set("XDG_STATE_HOME", try makeTempDir())
+                env.set("PATH", dir + ":" + (env.get("PATH") ?? ""))
+                env.set("REX_CALLS", log)
+                let script = #"""
+                #!/bin/sh
+                printf '%s\n' "$*" >> "$REX_CALLS"
+                case "$*" in
+                  'ls --json') echo '{"sessions":[]}' ;;
+                  'new '*) echo '{"session_id":"fresh-session"}' ;;
+                  'window new '*) echo '{"window_id":"new-window"}' ;;
+                  'split '*) echo '{"block_ids":["new-pane"]}' ;;
+                  'api call '*session.describe_block*) echo '{"block":{"window_id":"new-window"}}' ;;
+                  'focus '*) ;;
+                  'do -b origin-pane -e '*) echo 'zsh' ;;
+                  'send '*) ;;
+                esac
+                """#
+                try writeExecutable(dir + "/rex", script)
+                let recorded = LockedRecord()
+                let original = RaptorDispatch.teachZoxide
+                RaptorDispatch.teachZoxide = { recorded.add($0) }
+                defer { RaptorDispatch.teachZoxide = original }
+                let ctx = Ctx(session: "origin-session", block: "origin-pane", client: "client")
+                let plan = try RaptorDispatch.dispatchDeferred(target: target, dir: "/tmp/project", ctx: ctx,
+                                                               cfg: RaptorConfig.default())
+                XCTAssertEqual(plan.select, target != "here", "\(plan)")
+                XCTAssertEqual(plan.finalize, target == "session" || target == "tab", "\(plan)")
+                XCTAssertFalse(plan.release)
+                XCTAssertEqual(plan.windowID, window)
+                if target == "session" { XCTAssertEqual(plan.sessionID, "fresh-session") }
+                let calls = try readText(log)
+                XCTAssertFalse(calls.contains("session.select"), "the backend selected the waiting client: \(calls)")
+                XCTAssertEqual(recorded.paths, [], "zoxide taught before the queued confirmation")
+                if plan.finalize {
+                    try RaptorDispatch.confirmQueued(target: target, dir: "/tmp/project",
+                                                     result: OpenResult(path: "/tmp/project", sessionID: plan.sessionID,
+                                                                        windowID: plan.windowID, blockID: plan.blockID),
+                                                     ctx: ctx, release: false)
+                    XCTAssertEqual(recorded.paths, ["/tmp/project"])
                 }
             }
         }

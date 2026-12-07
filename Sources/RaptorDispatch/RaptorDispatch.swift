@@ -88,14 +88,89 @@ public extension RaptorDispatch {
             throw DispatchError(result: result, cause: error)
         }
     }
+
+    /// DispatchDeferred opens like Dispatch but leaves the requesting client's
+    /// selection to the caller, for a Rex action whose app is waiting on it (a
+    /// nested client select would wait on that same app until Rex's timeout).
+    /// Without a client it behaves exactly like Dispatch. When `select` is set
+    /// the caller queues session.select for the returned IDs, then, when
+    /// `finalize` is set, calls confirmQueued. Setup stays pending until then.
+    static func dispatchDeferred(target: String, dir: String, ctx: Ctx, cfg: RaptorConfig) throws -> DeferredOpen {
+        var result = OpenResult(path: dir)
+        let pending: Bool
+        do {
+            pending = try dispatchInto(target: target, dir: dir, ctx: ctx, cfg: cfg, result: &result, select: false)
+        } catch {
+            throw DispatchError(result: result, cause: error)
+        }
+        let deferred = !ctx.client.isEmpty && target != "here" && !(result.sessionID ?? "").isEmpty
+        return DeferredOpen(target: target, path: result.path.isEmpty ? dir : result.path,
+                            sessionID: result.sessionID, windowID: result.windowID, blockID: result.blockID,
+                            select: deferred,
+                            finalize: deferred && (pending || target == "session" || target == "tab"),
+                            release: deferred && pending)
+    }
+
+    /// ConfirmQueued runs after the caller queued a deferred selection. With
+    /// release it revalidates the setup journal and destination before releasing
+    /// the setup runner. Otherwise it records what a direct select records:
+    /// session history for a session, and zoxide for a session or tab.
+    static func confirmQueued(target: String, dir: String, result: OpenResult, ctx: Ctx, release: Bool) throws {
+        if release {
+            try Pullrequest.releaseQueued(path: dir, target: target, result: result, ctx: ctx)
+            return
+        }
+        switch target {
+        case "session":
+            guard let sid = result.sessionID, !sid.isEmpty else {
+                throw RexError("no queued session")
+            }
+            if ctx.session != sid {
+                try? Rex.recordSessionUse("", ctx.session)
+            }
+            try? Rex.recordSessionUse("", sid)
+            teachZoxide(dir)
+        case "tab":
+            teachZoxide(dir)
+        default:
+            break
+        }
+    }
+}
+
+/// The deferred selection a Rex action queues on its own app.
+public struct DeferredOpen: Codable, Equatable {
+    public var target: String
+    public var path: String
+    public var sessionID: String?
+    public var windowID: String?
+    public var blockID: String?
+    /// Queue session.select for sessionID/windowID on the requesting app.
+    public var select: Bool
+    /// After queueing, run confirmQueued (`direct-queued`).
+    public var finalize: Bool
+    /// The setup journal is pending: confirmQueued must release it.
+    public var release: Bool
+
+    enum CodingKeys: String, CodingKey {
+        case target, path, select, finalize, release
+        case sessionID = "session_id"
+        case windowID = "window_id"
+        case blockID = "block_id"
+    }
 }
 
 extension RaptorDispatch {
-    static func dispatchInto(target: String, dir: String, ctx: Ctx, cfg: RaptorConfig, result: inout OpenResult, launch: [String] = []) throws {
+    /// Returns whether a setup journal was pending. select: false defers the
+    /// requesting client's selection (see dispatchDeferred) when there is one.
+    @discardableResult
+    static func dispatchInto(target: String, dir: String, ctx: Ctx, cfg: RaptorConfig, result: inout OpenResult,
+                             launch: [String] = [], select: Bool = true) throws -> Bool {
+        let deferSelect = !select && !ctx.client.isEmpty
         let pending = try Pullrequest.localPending(dir)
         if pending && (target == "session" || target == "tab") {
             do {
-                result = try Pullrequest.open(path: dir, target: target, ctx: ctx)
+                result = try Pullrequest.open(path: dir, target: target, ctx: ctx, launch: launch, select: !deferSelect)
             } catch let error as OpenError {
                 result = error.result
                 throw RexError("worktree preserved at \(dir); setup destination: \(error)")
@@ -103,7 +178,7 @@ extension RaptorDispatch {
                 result = OpenResult()
                 throw RexError("worktree preserved at \(dir); setup destination: \(error)")
             }
-            return
+            return pending
         }
         if pending && target == "here" {
             throw RexError("worktree preserved at \(dir); setup pending: choose Session or Tab; setup cannot be injected Here")
@@ -113,8 +188,8 @@ extension RaptorDispatch {
             if ctx.client.isEmpty {
                 throw RexError("no client context")
             }
-            let name = RaptorPaths.basename(dir)
-            var sid = Rex.sessionByLabel(name) ?? ""
+            let name = Rex.sessionName("", dir)
+            var sid = try Rex.sessionForDirectory("", dir, labels: [name]) ?? ""
             if sid.isEmpty {
                 var args = ["new", "--json", "-c", dir, name]
                 if !launch.isEmpty {
@@ -130,9 +205,13 @@ extension RaptorDispatch {
                 Rex.recordLauncherCreation("", sid, name, dir)
             }
             result.sessionID = sid
+            if deferSelect {
+                // History and zoxide follow the caller's queued selection.
+                return pending
+            }
             try Rex.selectSession(ctx, sid)
             teachZoxide(dir)
-            return
+            return pending
 
         case "tab":
             if ctx.session.isEmpty {
@@ -150,6 +229,9 @@ extension RaptorDispatch {
             }
             result.sessionID = ctx.session
             result.windowID = windowID
+            if deferSelect {
+                return pending
+            }
             if !ctx.client.isEmpty {
                 try Rex.doAction(client: ctx.client, action: "session.select",
                                  kv: ["session_id=" + ctx.session, "window_id=" + windowID])
@@ -157,7 +239,7 @@ extension RaptorDispatch {
                 _ = try Rex.run("focus", "-s", ctx.session, windowID)
             }
             teachZoxide(dir)
-            return
+            return pending
 
         case "pane_right", "pane_below":
             if ctx.block.isEmpty {
@@ -165,8 +247,12 @@ extension RaptorDispatch {
             }
             if pending {
                 do {
-                    let (_, handled) = try Pullrequest.resumeLocal(path: dir, target: target, ctx: ctx)
-                    if handled { return }
+                    let (resumed, handled) = try Pullrequest.resumeLocal(path: dir, target: target, ctx: ctx,
+                                                                         select: !deferSelect)
+                    if handled {
+                        if deferSelect { result = resumed }
+                        return pending
+                    }
                 } catch let error as ResumeError {
                     throw error
                 }
@@ -174,7 +260,7 @@ extension RaptorDispatch {
             let dirFlag = "--split=" + splitDirection(target)
             var args = ["split", "-s", ctx.session, "-b", ctx.block, dirFlag, "-c", dir, "--json"]
             if pending {
-                let startup = try Pullrequest.localStartup(path: dir, target: target)
+                let startup = try Pullrequest.localStartup(path: dir, target: target, launch: launch)
                 args.append("--")
                 args.append(contentsOf: startup)
             } else if !launch.isEmpty {
@@ -219,6 +305,11 @@ extension RaptorDispatch {
                 if pending {
                     try Pullrequest.localDestination(path: dir, result: destination, released: false)
                 }
+                if deferSelect {
+                    // Setup stays unreleased until the caller confirms its queue.
+                    result = destination
+                    return pending
+                }
                 if !ctx.client.isEmpty {
                     try Rex.doAction(client: ctx.client, action: "session.select",
                                      kv: ["session_id=" + ctx.session, "window_id=" + windowID])
@@ -227,7 +318,7 @@ extension RaptorDispatch {
             if pending {
                 try Pullrequest.localDestination(path: dir, result: destination, released: true)
             }
-            return
+            return pending
 
         case "here":
             if ctx.block.isEmpty {
@@ -242,7 +333,7 @@ extension RaptorDispatch {
                     // The agent command is data, never executable shell input.
                     _ = try Rex.run("send", "-b", ctx.block, AgentLaunch.shellLine(launch) + "\n")
                 }
-                return
+                return pending
             default:
                 throw RexError("pane is not at a shell prompt")
             }

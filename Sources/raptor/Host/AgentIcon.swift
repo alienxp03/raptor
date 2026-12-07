@@ -46,7 +46,7 @@ struct AgentIcon: View {
                 }
             default:
                 // Unknown applications remain identifiable without an image dependency.
-                context.draw(Text(String(app?.prefix(1) ?? "?")).font(.system(size: 18, weight: .semibold)),
+                context.draw(Text(String(app?.prefix(1) ?? "?")).font(.system(size: PickerStyle.scaled(18), weight: .semibold)),
                              at: CGPoint(x: 12, y: 12))
             }
         }

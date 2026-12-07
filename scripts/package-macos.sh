@@ -34,6 +34,7 @@ binary="$DIST_DIR/raptor"
 [[ -f $binary && ! -L $binary ]] || fail "Missing binary or binary is a symlink: $binary"
 [[ -x $binary ]] || fail "Binary is not executable: $binary"
 [[ -f $DIST_DIR/init.lua ]] || fail "Missing plugin beside the binary: $DIST_DIR/init.lua"
+[[ -f $DIST_DIR/raptor-worktrees.sh ]] || fail "Missing helper beside the plugin: $DIST_DIR/raptor-worktrees.sh"
 actual_version=$("$binary" version)
 [[ $actual_version == "$CLI_VERSION" ]] || fail "Binary version $actual_version does not match CLI_VERSION $CLI_VERSION"
 binary_architecture "$binary"
@@ -47,6 +48,7 @@ staging="$work/raptor-$VERSION-$RELEASE_ARCH"
 mkdir -p "$staging"
 cp "$binary" "$staging/raptor"
 cp "$DIST_DIR/init.lua" "$staging/init.lua"
+cp -p "$DIST_DIR/raptor-worktrees.sh" "$staging/raptor-worktrees.sh"
 make_zip() { /usr/bin/ditto -c -k --sequesterRsrc --keepParent "$staging" "$work/$archive"; }
 make_zip
 [[ ! -L $DIST_DIR/$archive && ! -L $DIST_DIR/$archive.sha256 ]] || fail 'Refusing to replace a ZIP or checksum symlink.'

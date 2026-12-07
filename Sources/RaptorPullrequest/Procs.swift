@@ -71,47 +71,6 @@ final class LockedBox<T> {
 /// Wait returns (finishProcess); pipe drain is bounded after parent exit
 /// (WaitDelay of one second).
 enum Procs {
-    /// posix_spawn into a fresh process group with pipe/inherit std wiring.
-    static func spawn(executable: String, argv: [String], dir: String, group: Bool,
-                      stdinNull: Bool, outWrite: Int32?, errWrite: Int32?) throws -> pid_t {
-        var actions: posix_spawn_file_actions_t? = nil
-        posix_spawn_file_actions_init(&actions)
-        defer { posix_spawn_file_actions_destroy(&actions) }
-        if stdinNull {
-            posix_spawn_file_actions_addopen(&actions, 0, "/dev/null", O_RDONLY, 0)
-        }
-        if let w = outWrite {
-            posix_spawn_file_actions_adddup2(&actions, w, 1)
-            posix_spawn_file_actions_addclose(&actions, w)
-        }
-        if let w = errWrite {
-            posix_spawn_file_actions_adddup2(&actions, w, 2)
-            posix_spawn_file_actions_addclose(&actions, w)
-        }
-        if !dir.isEmpty {
-            let rc = posix_spawn_file_actions_addchdir_np(&actions, dir)
-            if rc != 0 {
-                throw MessageError("chdir \(dir): \(errnoText(rc))")
-            }
-        }
-        var attr: posix_spawnattr_t? = nil
-        posix_spawnattr_init(&attr)
-        defer { posix_spawnattr_destroy(&attr) }
-        if group {
-            posix_spawnattr_setpgroup(&attr, 0)
-            posix_spawnattr_setflags(&attr, Int16(POSIX_SPAWN_SETPGROUP))
-        }
-        var cargs: [UnsafeMutablePointer<CChar>?] = argv.map { strdup($0) }
-        cargs.append(nil)
-        defer { for p in cargs where p != nil { free(p) } }
-        var pid: pid_t = 0
-        let rc = posix_spawn(&pid, executable, &actions, &attr, &cargs, environ)
-        if rc != 0 {
-            throw MessageError("spawn \(executable): \(errnoText(rc))")
-        }
-        return pid
-    }
-
     /// Go's finishProcess: also remove children left behind after an early
     /// parent exit / WaitDelay. Group leader absence is fine.
     static func killGroup(_ pid: pid_t, _ sig: Int32 = SIGKILL) {
@@ -166,7 +125,7 @@ enum Procs {
         }
         let pid: pid_t
         do {
-            pid = try spawn(executable: executable, argv: [name] + args, dir: dir, group: true,
+            pid = try Execx.spawn(executable: executable, argv: [name] + args, dir: dir, group: true,
                             stdinNull: true, outWrite: outFds[1], errWrite: errFds[1])
         } catch {
             close(outFds[0]); close(outFds[1]); close(errFds[0]); close(errFds[1])
@@ -230,7 +189,7 @@ enum Procs {
         guard let executable = Execx.lookup(name: name) else {
             throw CmdError(name: name, kind: .launch, stderr: "", stdout: "", exitedNormally: false)
         }
-        let pid = try spawn(executable: executable, argv: [name] + args, dir: dir, group: false,
+        let pid = try Execx.spawn(executable: executable, argv: [name] + args, dir: dir, group: false,
                             stdinNull: false, outWrite: nil, errWrite: nil)
         let status = waitBlocking(pid)
         if wSignaled(status) {

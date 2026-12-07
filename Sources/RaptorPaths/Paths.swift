@@ -81,4 +81,39 @@ public enum RaptorPaths {
         }
         return (trimmed as NSString).lastPathComponent
     }
+
+    /// Rex session name for a checkout: <repo dir>-<worktree>, e.g. lendtracker-gnat
+    /// for the worktree /src/lendtracker.gnat of /src/lendtracker. The main checkout
+    /// uses its branch (lendtracker-main). The Rex startup hook names agent sessions
+    /// the same way. An empty main means the main checkout could not be
+    /// verified: the checkout is named by its own folder alone, never by Git
+    /// metadata such as a --separate-git-dir folder.
+    public static func sessionName(main: String, worktree: String, branch: String) -> String {
+        if main.isEmpty {
+            let folder = basename(worktree)
+            return sessionSlug(folder.isEmpty || folder == "/" ? (branch.isEmpty ? "main" : branch) : folder)
+        }
+        var repo = basename(main)
+        if repo.hasSuffix(".git"), repo.count > 4 { repo.removeLast(4) }
+        let name: String
+        if worktree.isEmpty || standardized(worktree) == standardized(main) {
+            name = branch.isEmpty ? "main" : branch
+        } else {
+            let folder = basename(worktree)
+            name = folder.hasPrefix(repo + ".") && folder.count > repo.count + 1
+                ? String(folder.dropFirst(repo.count + 1)) : folder
+        }
+        return sessionSlug(repo + "-" + name)
+    }
+
+    /// Lowercase, with slashes and whitespace as hyphens, like the Rex startup hook.
+    public static func sessionSlug(_ label: String) -> String {
+        String(label.lowercased().map { $0 == "/" || $0.isWhitespace ? "-" : $0 })
+    }
+
+    private static func standardized(_ path: String) -> String {
+        var trimmed = path
+        while trimmed.count > 1, trimmed.hasSuffix("/") { trimmed.removeLast() }
+        return trimmed
+    }
 }

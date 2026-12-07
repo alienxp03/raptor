@@ -1,3 +1,4 @@
 /raptor
 /dist/
 .build/
+/aux/

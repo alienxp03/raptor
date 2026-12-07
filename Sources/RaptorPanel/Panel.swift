@@ -16,10 +16,12 @@ public struct Request: Codable {
     public var client: String
     public var title: String
     public var repo: String
+    /// Remote Rex host that owns the origin pane; empty for this Mac.
+    public var host: String
     public var openAnimation: Bool
 
     enum CodingKeys: String, CodingKey {
-        case action, mode, session, block, client, title, repo
+        case action, mode, session, block, client, title, repo, host
         case openAnimation = "open_animation"
     }
 
@@ -31,6 +33,7 @@ public struct Request: Codable {
         client: String = "",
         title: String = "",
         repo: String = "",
+        host: String = "",
         openAnimation: Bool = true
     ) {
         self.action = action
@@ -40,6 +43,7 @@ public struct Request: Codable {
         self.client = client
         self.title = title
         self.repo = repo
+        self.host = host
         self.openAnimation = openAnimation
     }
 
@@ -52,6 +56,7 @@ public struct Request: Codable {
         client = try c.decodeIfPresent(String.self, forKey: .client) ?? ""
         title = try c.decodeIfPresent(String.self, forKey: .title) ?? ""
         repo = try c.decodeIfPresent(String.self, forKey: .repo) ?? ""
+        host = try c.decodeIfPresent(String.self, forKey: .host) ?? ""
         openAnimation = try c.decodeIfPresent(Bool.self, forKey: .openAnimation) ?? true
     }
 
@@ -66,6 +71,7 @@ public struct Request: Codable {
         if !client.isEmpty { try c.encode(client, forKey: .client) }
         if !title.isEmpty { try c.encode(title, forKey: .title) }
         if !repo.isEmpty { try c.encode(repo, forKey: .repo) }
+        if !host.isEmpty { try c.encode(host, forKey: .host) }
     }
 }
 
@@ -108,6 +114,11 @@ public struct UnavailableError: Error, CustomStringConvertible {
     public var description: String { message }
 }
 
+/// The host dropped the connection without replying.
+struct HostClosedError: Error {
+    var reason: String
+}
+
 public enum Panel {
     public static let errUnavailable = UnavailableError()
 
@@ -130,6 +141,23 @@ public enum Panel {
         try child.run()
     }
 
+    /// Holds the host lock for this process's lifetime. Returns false when
+    /// another host already owns it, so racing `serve` launches leave one host.
+    nonisolated(unsafe) private static var hostLock: Int32 = -1
+
+    public static func claimHost() -> Bool {
+        let dir = RaptorPaths.cacheDir()
+        try? FileManager.default.createDirectory(atPath: dir, withIntermediateDirectories: true)
+        let fd = Darwin.open(dir + "/panel.lock", O_RDWR | O_CREAT | O_CLOEXEC, 0o600)
+        guard fd >= 0 else { return true } // Cannot lock: keep the old behavior.
+        guard flock(fd, LOCK_EX | LOCK_NB) == 0 else {
+            Darwin.close(fd)
+            return false
+        }
+        hostLock = fd
+        return true
+    }
+
     /// Sends one request and reads one reply.
     public static func call(_ req: Request) throws -> Reply {
         var req = req
@@ -140,8 +168,8 @@ public enum Panel {
             throw errUnavailable
         }
         defer { close(fd) }
-        // Go: SetDeadline(now + 2s) over the whole exchange.
-        setDeadline(fd: fd, seconds: 2)
+        // The host answers after showing the panel; a cold first show can be slow.
+        setDeadline(fd: fd, seconds: 8)
         setBlocking(fd: fd)
         guard let payload = try? JSONEncoder().encode(req) else {
             throw PanelError(message: "encode panel request")
@@ -151,7 +179,15 @@ public enum Panel {
         if !writeAll(fd: fd, data: wire) {
             throw errUnavailable
         }
-        let line = try readLine(fd: fd)
+        // A reply never comes from a host that died mid-request (for example
+        // after losing its WindowServer connection). That reads as end of
+        // stream or a reset, which means the host is gone, not that it refused.
+        let line: Data
+        do {
+            line = try readLine(fd: fd)
+        } catch let e as HostClosedError {
+            throw UnavailableError(message: "panel host closed the connection: \(e.reason)")
+        }
         do {
             return try JSONDecoder().decode(Reply.self, from: line)
         } catch {
@@ -177,8 +213,16 @@ public enum Panel {
             } catch {
                 throw errUnavailable
             }
-            let deadline = Date().addingTimeInterval(3)
+            // A first launch of a new binary can take several seconds. A dying
+            // host can still hold the lock, so the first spawn may exit at
+            // once; spawn again about once a second while nothing answers.
+            let deadline = Date().addingTimeInterval(10)
+            var nextSpawn = Date().addingTimeInterval(1)
             while true {
+                if Date() >= nextSpawn {
+                    try? spawnServe()
+                    nextSpawn = Date().addingTimeInterval(1)
+                }
                 do {
                     reply = try call(req)
                     err = nil
@@ -205,6 +249,9 @@ public enum Panel {
     static func dial(path: String, timeout: TimeInterval) -> Int32? {
         let fd = socket(AF_UNIX, SOCK_STREAM, 0)
         guard fd >= 0 else { return nil }
+        // Writing to a host that just died must fail, not kill this process.
+        var one: Int32 = 1
+        setsockopt(fd, SOL_SOCKET, SO_NOSIGPIPE, &one, socklen_t(MemoryLayout<Int32>.size))
         var addr = sockaddr_un()
         addr.sun_family = sa_family_t(AF_UNIX)
         let bytes = Array(path.utf8)
@@ -276,8 +323,14 @@ public enum Panel {
         var chunk = [UInt8](repeating: 0, count: 4096)
         while true {
             let n = read(fd, &chunk, chunk.count)
-            if n <= 0 {
-                throw PanelError(message: "panel host closed the connection: \(errnoText())")
+            if n == 0 {
+                throw HostClosedError(reason: "end of stream")
+            }
+            if n < 0 {
+                if errno == ECONNRESET || errno == EPIPE {
+                    throw HostClosedError(reason: errnoText())
+                }
+                throw PanelError(message: "panel host did not answer: \(errnoText())")
             }
             buffer.append(contentsOf: chunk[0..<n])
             if let newlineIndex = buffer.firstIndex(of: UInt8(ascii: "\n")) {

@@ -35,7 +35,7 @@ final class TaskTests: XCTestCase {
                       "requesting app not selected")
     }
 
-    func testTaskMissingContextOrPiDoesNotCreate() throws {
+    func testTaskMissingContextOrAgentDoesNotCreate() throws {
         let env = TestEnv()
         defer { env.restore() }
         let (repo, cfg, ctx, _) = try fixture(env)
@@ -46,10 +46,10 @@ final class TaskTests: XCTestCase {
         env.set("PATH", try makeTempDir())
         let (_, error) = startResult(ctx, cfg, repo, "")
         guard let error else {
-            XCTFail("pi-less start accepted")
+            XCTFail("start accepted without an installed agent")
             return
         }
-        XCTAssertTrue(String(describing: error).contains("pi executable not found"), "\(error)")
+        XCTAssertTrue(String(describing: error).contains("no agent executable found"), "\(error)")
         XCTAssertFalse(FileManager.default.fileExists(atPath: cfg.worktreeRoot),
                        "created directories before preflight")
     }

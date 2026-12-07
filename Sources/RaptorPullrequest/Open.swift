@@ -25,8 +25,12 @@ func quote(_ s: String) -> String {
     "'" + s.replacingOccurrences(of: "'", with: "'\"'\"'") + "'"
 }
 
-func setupWrapper(_ executable: String, _ path: String) -> String {
-    "trap ':' INT; " + quote(executable) + " setup --path " + quote(path) + "; exec \"${SHELL:-/bin/sh}\" -l"
+func setupWrapper(_ executable: String, _ path: String, after: [String] = []) -> String {
+    var wrapper = "trap ':' INT; " + quote(executable) + " setup --path " + quote(path)
+    if !after.isEmpty {
+        wrapper += " && { " + after.map(quote).joined(separator: " ") + "; exit $?; }"
+    }
+    return wrapper + "; exec \"${SHELL:-/bin/sh}\" -l"
 }
 
 /// Go's os.Executable: argv0, made absolute when it carries directory parts.
@@ -47,6 +51,15 @@ func destinationLabel(_ s: SetupState) -> String {
         return repo + "-pr-" + number + "-" + s.branch.replacingOccurrences(of: "/", with: "-")
     }
     return baseOf(s.path)
+}
+
+/// A new session for a plain (non-PR) worktree follows the session naming
+/// rule, <repo>-<worktree>; PR destinations and tabs keep destinationLabel.
+func openLabel(_ s: SetupState, target: String, path: String) -> String {
+    if target == "session", (try? parse(s.url, "")) == nil {
+        return Rex.sessionName("", path)
+    }
+    return destinationLabel(s)
 }
 
 func uncertainTransport(_ error: (any Error)?) -> Bool {
@@ -145,7 +158,10 @@ extension Pullrequest {
     /// confirmation. A failed create is reconciled by canonical cwd; labels are
     /// never identities. On failure OpenError carries the full result, like Go's
     /// deferred `result.Error = err.Error()`.
-    public static func open(path: String, target: String, ctx: Ctx) throws -> OpenResult {
+    /// select: false stops after verification with the IDs saved and setup
+    /// unreleased: the caller queues the selection, then calls releaseQueued.
+    public static func open(path: String, target: String, ctx: Ctx, launch: [String] = [],
+                            select: Bool = true) throws -> OpenResult {
         var result = OpenResult(path: path)
         func bail(_ error: any Error) -> OpenError {
             result.error = String(describing: error)
@@ -219,8 +235,8 @@ extension Pullrequest {
         if (result.sessionID ?? "").isEmpty {
             let executable = executablePath()
             // Setup is a child command. Even a failure returns to a fresh usable login shell.
-            let wrapper = setupWrapper(executable, p)
-            let label = destinationLabel(s)
+            let wrapper = setupWrapper(executable, p, after: launch)
+            let label = openLabel(s, target: target, path: p)
             var args = ["new", label, "-c", p, "--json"]
             if target == "tab" {
                 args = ["window", "new", "-s", ctx.session, label, "-c", p, "--json"]
@@ -307,6 +323,10 @@ extension Pullrequest {
             try verifyDestination(result)
         } catch {
             throw bail(error)
+        }
+        if !select {
+            // IDs are already durable; a retry reuses this destination.
+            return result
         }
         do {
             try Rex.doAction(client: ctx.client, action: "session.select",

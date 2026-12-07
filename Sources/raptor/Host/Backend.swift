@@ -9,13 +9,15 @@ struct LaunchOptions: Sendable {
     let client: String
     let title: String
     let repo: String?
+    /// Remote Rex host that owns the origin pane; nil for this Mac.
+    let host: String?
     let demo: Bool
 
     init(arguments: [String]) throws {
         var values: [String: String] = [:]
         var demo = ProcessInfo.processInfo.environment["RAPTOR_DEMO"] == "1"
         var index = 0
-        let supported = ["--mode", "--session", "--block", "--client", "--title", "--repo"]
+        let supported = ["--mode", "--session", "--block", "--client", "--title", "--repo", "--host"]
         while index < arguments.count {
             let flag = arguments[index]
             if flag == "--demo" { demo = true; index += 1; continue }
@@ -33,6 +35,7 @@ struct LaunchOptions: Sendable {
         client = values["--client"] ?? ""
         title = values["--title"] ?? ""
         repo = values["--repo"].flatMap { $0.isEmpty ? nil : $0 }
+        host = values["--host"].flatMap { $0.isEmpty ? nil : $0 }
         self.demo = demo
     }
 
@@ -44,7 +47,7 @@ struct LaunchOptions: Sendable {
         // backend on the first query.
         var arguments: [String] = []
         for (flag, value) in [("--session", session), ("--block", block),
-                              ("--client", client), ("--title", title)] {
+                              ("--client", client), ("--title", title), ("--host", host ?? "")] {
             if !value.isEmpty { arguments += [flag, value] }
         }
         arguments.append("api")
@@ -55,7 +58,7 @@ struct LaunchOptions: Sendable {
     /// same context toggles the panel closed.
     func matches(_ other: LaunchOptions) -> Bool {
         mode == other.mode && session == other.session && block == other.block
-            && client == other.client && title == other.title && repo == other.repo && demo == other.demo
+            && client == other.client && title == other.title && repo == other.repo && host == other.host && demo == other.demo
     }
 
     /// A resident-host socket request converted into launch options.
@@ -67,6 +70,7 @@ struct LaunchOptions: Sendable {
         if let client = panelRequest.client, !client.isEmpty { arguments += ["--client", client] }
         if let title = panelRequest.title, !title.isEmpty { arguments += ["--title", title] }
         if let repo = panelRequest.repo, !repo.isEmpty { arguments += ["--repo", repo] }
+        if let host = panelRequest.host, !host.isEmpty { arguments += ["--host", host] }
         try self.init(arguments: arguments)
     }
 }
@@ -81,6 +85,7 @@ struct PanelRequest: Codable {
     var client: String?
     var title: String?
     var repo: String?
+    var host: String?
     var open_animation: Bool?
 }
 
@@ -153,7 +158,15 @@ struct PickerItem: Codable, Identifiable, Equatable, Sendable {
     var pinSlot: Int? = nil
     var host: String? = nil
     var unreadDone: Bool? = nil
-    var id: String { path }
+    var rowID: String? = nil
+    var id: String {
+        if let rowID, rowID != path { return rowID }
+        // Old snapshots and demo fixtures can predate host-qualified IDs.
+        if kind == "dir", isLocal == false, let host, !host.isEmpty {
+            return "dir:\(host.utf8.count):\(host)\(path)"
+        }
+        return path
+    }
     var isSessionEntry: Bool { kind == "session" || kind == "window" }
     var pinnedSessionShortcut: String? {
         guard kind == "session", isPinned == true, let pinSlot, (1...9).contains(pinSlot) else { return nil }
@@ -222,6 +235,7 @@ struct PickerItem: Codable, Identifiable, Equatable, Sendable {
             .compactMap { $0 }.joined(separator: ", ")
     }
     enum CodingKeys: String, CodingKey {
+        case rowID = "id"
         case path, label, branch, kind, active, isLocal = "is_local", app, state, working, cwd
         case updatedAt = "updated_at"
         case agentID = "agent_id"
@@ -422,6 +436,7 @@ final class ProcessBackend: BackendClient, @unchecked Sendable {
                             "block": .text(options.block),
                             "client": .text(options.client),
                             "title": .text(options.title),
+                            "host": .text(options.host ?? ""),
                         ])
                     }
                     self.options = options

@@ -46,12 +46,22 @@ struct PickerView: View {
     @State private var hoveredAgentControl: String?
     private enum Field { case search, branch, base, target, agent, agentModel, agentReasoning, submit, pullRequest, shortcuts }
 
+    /// A form scrolls only when the anchor display is too short for it, so the
+    /// submit controls stay reachable; otherwise it lays out as before.
+    @ViewBuilder private func fitting<Content: View>(_ form: Content) -> some View {
+        if PickerStyle.isCapped(model) {
+            ScrollView(.vertical) { form }
+        } else {
+            form
+        }
+    }
+
     var body: some View {
         ZStack {
             VStack(spacing: 0) {
                 header
-                if model.page == .pr { pullRequestForm }
-                else if model.page == .create { createForm } else { results }
+                if model.page == .pr { fitting(pullRequestForm) }
+                else if model.page == .create { fitting(createForm) } else { results }
                 status
                 footer
             }
@@ -73,6 +83,7 @@ struct PickerView: View {
         .task(id: ObjectIdentifier(model)) {
             guard !Task.isCancelled else { return }
             model.onFocusSearch = { field = .search }
+            model.onFocusBranch = { focusBranch() }
             model.onAdvanceFormFocus = { advanceFormFocus(backward: $0) }
         }
         .onChange(of: model.shortcutsPresented) { _, shown in
@@ -93,9 +104,16 @@ struct PickerView: View {
             model.basePickerPresented = false
             selectedInitialDefault = false
             field = page == .pr ? .pullRequest : (page == .create ? .branch : .search)
+            if page == .create { focusBranch() }
         }
         .onChange(of: model.renameCandidate?.id) { _, id in
             if id == nil { field = .search }
+        }
+        .onChange(of: model.busy) { _, busy in
+            // The search field is disabled while busy, which drops its focus.
+            if !busy, field == nil, !model.isForm, !model.shortcutsPresented, model.sessionDeletion == nil {
+                field = .search
+            }
         }
         .alert("Check out PR commit?", isPresented: $model.prCommitConfirmationPresented) {
             Button("Cancel", role: .cancel) { model.cancelPullRequestCommitCheckout() }
@@ -138,7 +156,7 @@ struct PickerView: View {
                         ForEach(Array(shortcuts.enumerated()), id: \.element.id) { index, shortcut in
                             if index == 0 || shortcuts[index - 1].group != shortcut.group {
                                 Text(shortcut.group)
-                                    .font(.system(size: 11, weight: .semibold))
+                                    .font(.system(size: PickerStyle.scaled(11), weight: .semibold))
                                     .foregroundStyle(PickerStyle.secondaryText)
                                     .frame(maxWidth: .infinity, alignment: .leading)
                                     .padding(.horizontal, PickerStyle.rowInset)
@@ -163,7 +181,7 @@ struct PickerView: View {
             }
             Divider().overlay(PickerPalette.stroke)
             Text("↑↓ move")
-                .font(.system(size: 11))
+                .font(.system(size: PickerStyle.scaled(11)))
                 .foregroundStyle(PickerStyle.secondaryText)
                 .frame(height: PickerStyle.footerHeight)
         }
@@ -196,7 +214,7 @@ struct PickerView: View {
             if model.isForm {
                 HStack(spacing: 8) {
                     Image(systemName: model.page == .pr ? "arrow.down.doc" : "arrow.triangle.branch")
-                        .font(.system(size: 11, weight: .semibold))
+                        .font(.system(size: PickerStyle.scaled(11), weight: .semibold))
                         .foregroundStyle(PickerStyle.selection)
                         .frame(width: 24, height: 24)
                         .background(PickerStyle.selectionBackground, in: RoundedRectangle(cornerRadius: 7))
@@ -210,7 +228,7 @@ struct PickerView: View {
             } else {
                 HStack(spacing: 8) {
                     Image(systemName: "magnifyingglass")
-                        .font(.system(size: 12))
+                        .font(.system(size: PickerStyle.scaled(12)))
                         .foregroundStyle(PickerStyle.foreground.opacity(0.5))
                     TextField("", text: $model.query)
                         .textFieldStyle(.plain)
@@ -248,7 +266,7 @@ struct PickerView: View {
                     if model.view == .agents && model.items.first?.kind != "pr" {
                         ForEach(model.agentSections) { section in
                             Text(section.group.rawValue)
-                                .font(.system(size: 10, weight: .semibold))
+                                .font(.system(size: PickerStyle.scaled(10), weight: .semibold))
                                 .foregroundStyle(PickerStyle.secondaryText)
                                 .frame(maxWidth: .infinity, alignment: .leading)
                                 .padding(.horizontal, PickerStyle.rowInset)
@@ -261,7 +279,11 @@ struct PickerView: View {
                             }
                         }
                     } else {
+                        let headers = model.listHeaders
                         ForEach(Array(model.items.enumerated()), id: \.element.id) { index, item in
+                            if let header = headers[item.id] {
+                                listHeader(header, first: index == 0)
+                            }
                             row(item, position: index + 1).id(item.id)
                                 // Remove outgoing ink immediately; animate only the gap.
                                 // A fading title overlaps the row sliding into its slot.
@@ -293,10 +315,30 @@ struct PickerView: View {
         .id(model.listPresentation)
     }
 
+    /// Separator naming the section that follows: recent sessions, or the
+    /// machine whose folders follow.
+    private func listHeader(_ header: PickerModel.ListHeader, first: Bool) -> some View {
+        HStack(spacing: 6) {
+            Image(systemName: header.symbol)
+                .font(.system(size: PickerStyle.scaled(9), weight: .semibold))
+            Text(header.title)
+                .font(.system(size: PickerStyle.scaled(10), weight: .semibold))
+                .lineLimit(1).truncationMode(.middle)
+            Rectangle().fill(PickerStyle.secondaryText.opacity(0.25)).frame(height: 1)
+        }
+        .foregroundStyle(PickerStyle.secondaryText)
+        .padding(.horizontal, PickerStyle.rowInset)
+        .frame(height: PickerStyle.agentGroupHeight)
+        .padding(.top, first ? 0 : PickerStyle.agentGroupSpacing)
+        .accessibilityElement(children: .combine)
+        .accessibilityAddTraits(.isHeader)
+        .accessibilityIdentifier("list-header:\(header.title)")
+    }
+
     /// Small helpers keep each branch's type-checking surface tiny; the CI
     /// toolchain times out on the monolithic ViewBuilder.
     private func cmdBadge(_ position: Int, selected: Bool) -> some View {
-        let font = Font.system(size: 10, weight: .medium).monospacedDigit()
+        let font = Font.system(size: PickerStyle.scaled(10), weight: .medium).monospacedDigit()
         let color = selected ? PickerStyle.selectionText.opacity(0.8) : PickerStyle.foreground.opacity(0.45)
         return Text("⌘\(position)")
             .font(font)
@@ -319,7 +361,7 @@ struct PickerView: View {
     private func agentContextLabel(_ text: String, selected: Bool) -> some View {
         let color = selected ? PickerStyle.selectionText.opacity(0.7) : PickerStyle.secondaryText
         return Text(text)
-            .font(.system(size: 10))
+            .font(.system(size: PickerStyle.scaled(10)))
             .foregroundStyle(color)
             .lineLimit(1).truncationMode(.tail)
             .frame(maxWidth: 220, alignment: .trailing)
@@ -329,7 +371,7 @@ struct PickerView: View {
     private func agentAgeLabel(_ age: String, updated: String?, selected: Bool) -> some View {
         let color = selected ? PickerStyle.selectionText.opacity(0.7) : PickerStyle.secondaryText
         return Text(age)
-            .font(.system(size: 10).monospacedDigit())
+            .font(.system(size: PickerStyle.scaled(10)).monospacedDigit())
             .foregroundStyle(color)
             .fixedSize()
             .help(updated ?? "")
@@ -339,7 +381,7 @@ struct PickerView: View {
         let color = selected ? PickerStyle.selectionText.opacity(0.7) : PickerStyle.secondaryText
         // Never truncates: the label yields its space instead.
         return Text("· " + host)
-            .font(.system(size: 10))
+            .font(.system(size: PickerStyle.scaled(10)))
             .foregroundStyle(color)
             .lineLimit(1)
             .fixedSize()
@@ -376,7 +418,7 @@ struct PickerView: View {
                 }
             } else if isSessionRow {
                 Image(systemName: "terminal.fill")
-                    .font(.system(size: 11))
+                    .font(.system(size: PickerStyle.scaled(11)))
                     .foregroundStyle(selected ? PickerStyle.selectionText.opacity(0.85) : PickerStyle.sessionText)
                     .unreadCompletionBadge(item.unreadDone == true, selected: selected)
                     .accessibilityHidden(true)
@@ -390,7 +432,7 @@ struct PickerView: View {
                         .overlay(RoundedRectangle(cornerRadius: 5).strokeBorder(PickerStyle.editingAccent, lineWidth: 1))
                         .layoutPriority(1)
                     Text("↵ Save")
-                        .font(.system(size: 10))
+                        .font(.system(size: PickerStyle.scaled(10)))
                         .foregroundStyle(PickerStyle.secondaryText)
                         .fixedSize()
                 } else {
@@ -400,7 +442,7 @@ struct PickerView: View {
                     if model.sessionCloseCandidate?.id == item.id {
                         Spacer(minLength: 8)
                         Text("Close?  ↵ Confirm")
-                            .font(.system(size: 10))
+                            .font(.system(size: PickerStyle.scaled(10)))
                             .foregroundStyle(PickerStyle.selectionText.opacity(0.8))
                             .fixedSize()
                             .help("Close all panes. Keep the worktree and branch.")
@@ -412,7 +454,7 @@ struct PickerView: View {
                     .fixedSize(horizontal: false, vertical: true)
             } else if isLauncherDir {
                 Image(systemName: "folder")
-                    .font(.system(size: 11))
+                    .font(.system(size: PickerStyle.scaled(11)))
                     .foregroundStyle(selected ? PickerStyle.selectionText.opacity(0.85) : PickerStyle.directoryText)
                     .unreadCompletionBadge(item.unreadDone == true, selected: selected)
                     .accessibilityHidden(true)
@@ -428,7 +470,7 @@ struct PickerView: View {
                 pinnedIcon(selected: selected, id: item.id)
                 if let shortcut = item.pinnedSessionShortcut {
                     Text(shortcut)
-                        .font(.system(size: 10).monospacedDigit())
+                        .font(.system(size: PickerStyle.scaled(10)).monospacedDigit())
                         .foregroundStyle(selected ? PickerStyle.selectionText.opacity(0.75) : PickerStyle.secondaryText)
                         .fixedSize()
                         .help("Jump to this pinned session from any Rex pane: \(shortcut)")
@@ -534,7 +576,7 @@ struct PickerView: View {
         Group {
             if let selected = model.selected {
                 Text(displayPath(selected.path))
-                    .font(.system(size: 12)).foregroundStyle(PickerStyle.secondaryText)
+                    .font(.system(size: PickerStyle.scaled(12))).foregroundStyle(PickerStyle.secondaryText)
                     .textSelection(.enabled)
                     .lineLimit(2).truncationMode(.middle)
                     .frame(maxWidth: .infinity, alignment: .leading)
@@ -576,7 +618,7 @@ struct PickerView: View {
             if let stage = model.prStage {
                 HStack(spacing: 8) {
                     ProgressView().controlSize(.mini)
-                    Text(stage).font(.system(size: 12))
+                    Text(stage).font(.system(size: PickerStyle.scaled(12)))
                 }
                 .accessibilityIdentifier("pr-progress")
             }
@@ -629,26 +671,15 @@ struct PickerView: View {
             }
             HStack(spacing: 10) {
                 formLabel("Base")
-                Button { presentBasePicker() } label: {
-                    HStack {
-                        Text(model.base.isEmpty ? "Choose a local branch…" : model.base)
-                            .foregroundStyle(model.base.isEmpty ? PickerStyle.foreground.opacity(0.45) : PickerStyle.foreground)
-                        Spacer()
-                        dropdownChevron(highlighted: field == .base || model.basePickerPresented)
-                    }
-                    .font(.system(size: 12))
-                    .modifier(PickerDropdownControl(highlighted: field == .base || model.basePickerPresented))
-                }
-                .buttonStyle(.plain).focusable().focused($field, equals: .base)
-                .focusEffectDisabled()
-                .onKeyPress(keys: [.upArrow, .downArrow, .return], phases: [.down, .repeat]) { _ in
+                optionButton(model.base.isEmpty ? "Choose a local branch…" : model.base,
+                             presented: model.basePickerPresented, focused: field == .base,
+                             identifier: "create-base", placeholder: model.base.isEmpty, fill: true,
+                             help: "Open with Up, Down, Return, or Space. Search local branches; Return selects.") {
                     presentBasePicker()
-                    return .handled
                 }
+                .focused($field, equals: .base)
                 .disabled(model.createdPath != nil || model.loading)
-                .help("Open with Up, Down, or Return. Search local branches; Return selects.")
                 .accessibilityLabel("Base branch: \(model.base)")
-                .accessibilityIdentifier("create-base")
                 .popover(isPresented: $model.basePickerPresented, arrowEdge: .bottom) {
                     BranchPickerPopover(current: model.base, initialBranches: model.branches,
                         search: { try await model.searchBaseBranches($0) },
@@ -662,7 +693,7 @@ struct PickerView: View {
             openTargetControl
             pathRow("Destination", value: destinationLabel, path: model.createdPath ?? model.destination ?? model.destinationRoot)
             if !model.branch.isEmpty, model.previewReady, let validation = model.validationError {
-                Text(validation).font(.system(size: 12)).foregroundStyle(.orange).lineLimit(2)
+                Text(validation).font(.system(size: PickerStyle.scaled(12))).foregroundStyle(.orange).lineLimit(2)
                     .accessibilityIdentifier("create-validation")
             }
             if model.createdPath == nil { agentControls }
@@ -672,7 +703,7 @@ struct PickerView: View {
     }
 
     private func formLabel(_ title: String) -> some View {
-        Text(title).font(.system(size: 12)).foregroundStyle(PickerStyle.secondaryText)
+        Text(title).font(.system(size: PickerStyle.scaled(12))).foregroundStyle(PickerStyle.secondaryText)
             .frame(width: 90, alignment: .leading)
     }
 
@@ -683,14 +714,14 @@ struct PickerView: View {
             Divider().overlay(PickerPalette.stroke).padding(.vertical, 3)
             HStack(spacing: 6) {
                 Image(systemName: "sparkles")
-                    .font(.system(size: 10, weight: .semibold))
+                    .font(.system(size: PickerStyle.scaled(10), weight: .semibold))
                     .foregroundStyle(PickerStyle.selection)
-                Text("Agent launch").font(.system(size: 11, weight: .semibold))
+                Text("Agent launch").font(.system(size: PickerStyle.scaled(11), weight: .semibold))
                     .foregroundStyle(PickerStyle.secondaryText)
                 Spacer()
                 Button("Save as default") { model.saveAgentDefaults() }
                     .buttonStyle(.plain)
-                    .font(.system(size: 10))
+                    .font(.system(size: PickerStyle.scaled(10)))
                     .foregroundStyle(PickerStyle.selection)
                     .disabled(model.busy || model.agentCatalogLoading)
                     .help("Save these agent, model, and reasoning values for new worktrees.")
@@ -714,10 +745,10 @@ struct PickerView: View {
             }
             .focused($field, equals: .agent)
             .popover(isPresented: $model.agentPickerPresented, arrowEdge: .bottom) {
-                AgentOptionPopover(
-                    options: [AgentOptionPopover.Option(id: "none", label: "No agent")]
-                        + model.agentChoices.map { AgentOptionPopover.Option(id: $0, label: model.agentDisplayName($0)) },
-                    current: model.agent) { value in
+                DropdownPopover(
+                    options: [DropdownPopover.Option(id: "none", label: "No agent")]
+                        + model.agentChoices.map { DropdownPopover.Option(id: $0, label: model.agentDisplayName($0)) },
+                    current: model.agent, identifier: "agent-option-picker", optionIdentifier: "agent-option") { value in
                         model.selectAgent(value)
                     }
             }
@@ -736,14 +767,15 @@ struct PickerView: View {
             .disabled(model.agent == "none" || model.agentCatalogModels.isEmpty)
             .help(model.selectedModelLabel)
             .popover(isPresented: $model.agentModelPickerPresented, arrowEdge: .bottom) {
-                AgentOptionPopover(
+                DropdownPopover(
                     options: model.agentCatalogModels.map { row in
-                        AgentOptionPopover.Option(
+                        DropdownPopover.Option(
                             id: row.selectionID, label: row.selectionID,
                             detail: agentModelDetail(row))
                     },
                     current: model.selectedModelOptionID,
-                    emptyMessage: model.agentCatalogLoading ? "Discovering models…" : (model.agentCatalogWarning ?? "No models found")) { value in
+                    emptyMessage: model.agentCatalogLoading ? "Discovering models…" : (model.agentCatalogWarning ?? "No models found"),
+                    monospaced: true, identifier: "agent-option-picker", optionIdentifier: "agent-model-option") { value in
                         if let row = model.agentCatalogModels.first(where: { $0.selectionID == value }) {
                             model.selectAgentModel(row)
                         }
@@ -753,7 +785,7 @@ struct PickerView: View {
                 ProgressView().controlSize(.mini)
             }
             if let warning = model.agentCatalogWarning, !warning.isEmpty {
-                Text(warning).font(.system(size: 10)).foregroundStyle(.orange).lineLimit(1)
+                Text(warning).font(.system(size: PickerStyle.scaled(10))).foregroundStyle(.orange).lineLimit(1)
                     .help(warning).accessibilityIdentifier("agent-catalog-warning")
             }
             Spacer(minLength: 0)
@@ -771,11 +803,12 @@ struct PickerView: View {
             .focused($field, equals: .agentReasoning)
             .disabled(model.agent == "none" || model.agentReasoningChoices.isEmpty)
             .popover(isPresented: $model.agentReasoningPickerPresented, arrowEdge: .bottom) {
-                AgentOptionPopover(
+                DropdownPopover(
                     options: model.agentReasoningChoices.map { level in
-                        AgentOptionPopover.Option(id: level)
+                        DropdownPopover.Option(id: level)
                     },
-                    current: model.selectedReasoningLabel) { value in
+                    current: model.selectedReasoningLabel,
+                    identifier: "agent-option-picker", optionIdentifier: "agent-reasoning-option") { value in
                         model.selectAgentReasoning(value)
                     }
             }
@@ -792,12 +825,15 @@ struct PickerView: View {
 
     private func dropdownChevron(highlighted: Bool) -> some View {
         Image(systemName: "chevron.down")
-            .font(.system(size: 10, weight: .semibold))
+            .font(.system(size: PickerStyle.scaled(10), weight: .semibold))
             .foregroundStyle(highlighted ? PickerStyle.selection : PickerStyle.secondaryText)
     }
 
+    /// The one trigger for every dropdown: same surface, chevron, hover, focus, and open keys.
     private func optionButton(_ title: String, presented: Bool, focused: Bool, identifier: String,
-                              monospaced: Bool = false, action: @escaping () -> Void) -> some View {
+                              monospaced: Bool = false, placeholder: Bool = false, fill: Bool = false,
+                              fontSize: CGFloat = 12, help: String? = nil,
+                              action: @escaping () -> Void) -> some View {
         let highlighted = focused || presented
         let hovered = hoveredAgentControl == identifier
         return Button {
@@ -806,17 +842,19 @@ struct PickerView: View {
         } label: {
             HStack(spacing: 9) {
                 Text(title)
-                    .font(.system(size: 12, weight: .regular, design: monospaced ? .monospaced : .default))
+                    .font(.system(size: PickerStyle.scaled(fontSize), weight: .regular, design: monospaced ? .monospaced : .default))
                     .lineLimit(1).truncationMode(.middle)
+                    .foregroundStyle(placeholder ? PickerStyle.foreground.opacity(0.45) : PickerStyle.foreground.opacity(0.9))
+                if fill { Spacer(minLength: 0) }
                 dropdownChevron(highlighted: highlighted || hovered)
             }
-            .foregroundStyle(PickerStyle.foreground.opacity(0.9))
             .modifier(PickerDropdownControl(highlighted: highlighted, hovered: hovered))
         }
         .buttonStyle(.plain)
         .focusable()
         .focusEffectDisabled()
-        .onKeyPress(keys: [.upArrow, .downArrow, .return], phases: [.down, .repeat]) { _ in
+        .onKeyPress(keys: PickerDropdownControl.openKeys, phases: [.down, .repeat]) { _ in
+            guard !presented else { return .handled }
             action()
             return .handled
         }
@@ -824,14 +862,14 @@ struct PickerView: View {
             if hovering { hoveredAgentControl = identifier }
             else if hoveredAgentControl == identifier { hoveredAgentControl = nil }
         }
-        .help(title)
+        .help(help ?? title)
         .accessibilityIdentifier(identifier)
     }
 
     private func pathRow(_ title: String, value: String, path: String?, identifier: String? = nil) -> some View {
         HStack(alignment: .firstTextBaseline, spacing: 10) {
             formLabel(title)
-            Text(value).font(.system(size: 12))
+            Text(value).font(.system(size: PickerStyle.scaled(12)))
                 .foregroundStyle(path == nil ? PickerStyle.secondaryText : PickerStyle.foreground.opacity(0.85))
                 .textSelection(.enabled).lineLimit(1).truncationMode(.middle)
                 .frame(maxWidth: .infinity, alignment: .leading)
@@ -897,6 +935,18 @@ struct PickerView: View {
         }
     }
 
+    /// The Branch field may mount after the page switch; retry on the next turn.
+    private func focusBranch() {
+        guard model.page == .create, model.createdPath == nil else { return }
+        baseReturnFocus = .base
+        field = .branch
+        DispatchQueue.main.async {
+            guard model.page == .create, model.createdPath == nil, !model.hasPopover,
+                  !model.basePickerPresented, !model.targetPickerPresented else { return }
+            field = .branch
+        }
+    }
+
     private func presentBasePicker() {
         guard !model.loading, !model.busy, model.createdPath == nil else { return }
         baseReturnFocus = .base
@@ -950,23 +1000,23 @@ struct PickerView: View {
                             }
                             ScrollView {
                                 Text(verbatim: error)
-                                    .font(.system(size: 12, design: .monospaced))
+                                    .font(.system(size: PickerStyle.scaled(12), design: .monospaced))
                                     .textSelection(.enabled)
                                     .frame(maxWidth: .infinity, alignment: .leading)
                                     .fixedSize(horizontal: false, vertical: true)
                             }
                         }
-                        .font(.system(size: 12))
+                        .font(.system(size: PickerStyle.scaled(12)))
                         .foregroundStyle(PickerStyle.foreground)
                         .padding(16).frame(width: 560, height: 280)
                         .pickerGlass()
                     }
             }
-            .font(.system(size: 11))
+            .font(.system(size: PickerStyle.scaled(11)))
             .padding(.horizontal, 10).padding(.vertical, 4)
         } else if let notice = model.notice {
             Text(notice).foregroundStyle(PickerStyle.secondaryText).accessibilityIdentifier("picker-notice")
-                .font(.system(size: 11)).lineLimit(2)
+                .font(.system(size: PickerStyle.scaled(11))).lineLimit(2)
                 .frame(maxWidth: .infinity, alignment: .leading)
                 .padding(.horizontal, 10).padding(.vertical, 4)
         }
@@ -990,6 +1040,7 @@ struct PickerView: View {
                     }
                 } else {
                     openTargetControl
+                    if model.showsHostFilter { hostFilterControl }
                 }
                 Spacer(minLength: 0)
                 if model.page != .create {
@@ -1001,13 +1052,13 @@ struct PickerView: View {
                 if !model.isForm && !model.splitMode {
                     if model.view == .sessions && model.page == .directories {
                         Button(model.selected?.isPinned == true ? "⇧⌘P Unpin" : "⇧⌘P Pin") { model.togglePin() }
-                            .font(.system(size: 10))
+                            .font(.system(size: PickerStyle.scaled(10)))
                             .disabled(!model.canPin)
                             .help("Pin or unpin selected row (⇧⌘P)")
                             .accessibilityIdentifier("toggle-pin")
                     }
                     Button("⇧⌘C PR") { model.beginPullRequest() }
-                        .font(.system(size: 10))
+                        .font(.system(size: PickerStyle.scaled(10)))
                         .disabled(model.busy || !model.contextReady || model.createdPath != nil)
                         .help("Checkout pull request (⇧⌘C)")
                         .accessibilityLabel("Checkout pull request")
@@ -1027,7 +1078,7 @@ struct PickerView: View {
             .frame(height: PickerStyle.footerHeight)
         }
         .disabled(model.renameCandidate != nil || model.hasSessionAction)
-        .font(.system(size: 11)).foregroundStyle(PickerStyle.foreground.opacity(0.65))
+        .font(.system(size: PickerStyle.scaled(11))).foregroundStyle(PickerStyle.foreground.opacity(0.65))
         .lineLimit(1)
         .buttonStyle(.plain)
         .padding(.horizontal, PickerStyle.horizontalInset)
@@ -1055,7 +1106,7 @@ struct PickerView: View {
                     .accessibilityIdentifier("delete-session")
             }
         }
-        .font(.system(size: 10))
+        .font(.system(size: PickerStyle.scaled(10)))
         .fixedSize()
         .accessibilityIdentifier("session-actions")
     }
@@ -1063,45 +1114,51 @@ struct PickerView: View {
     private var openTargetControl: some View {
         HStack(spacing: model.isForm ? 10 : 6) {
             if model.isForm { formLabel("Open in") }
-            else { Text("Open in:").font(.system(size: 11)).foregroundStyle(PickerStyle.foreground.opacity(0.75)) }
-            Button {
-                guard !model.targetPickerPresented else { return }
+            else { Text("Open in:").font(.system(size: PickerStyle.scaled(11))).foregroundStyle(PickerStyle.foreground.opacity(0.75)) }
+            optionButton(PickerModel.targetLabel(model.target), presented: model.targetPickerPresented,
+                         focused: field == .target, identifier: "open-target", fontSize: model.isForm ? 12 : 11,
+                         help: "Choose where to open. Press Ctrl+O or Ctrl+Shift+O to change.") {
                 model.targetPickerPresented = true
-            } label: {
-                HStack(spacing: 8) {
-                    Text(PickerModel.targetLabel(model.target))
-                    dropdownChevron(highlighted: field == .target || model.targetPickerPresented)
-                }
-                .font(.system(size: model.isForm ? 12 : 11, weight: .medium))
-                .foregroundStyle(PickerStyle.foreground.opacity(0.9))
-                .modifier(PickerDropdownControl(highlighted: field == .target || model.targetPickerPresented))
             }
-            .buttonStyle(.plain)
-            .focusable().focused($field, equals: .target)
-            .focusEffectDisabled()
+            .focused($field, equals: .target)
             .fixedSize().disabled(model.busy || model.targets.isEmpty)
-            .onKeyPress(keys: [.upArrow, .downArrow, .return], phases: [.down, .repeat]) { _ in
-                model.targetPickerPresented = true
-                return .handled
-            }
-            .help("Choose where to open. Press Ctrl+O or Ctrl+Shift+O to change.")
             .accessibilityLabel("Open in: \(PickerModel.targetLabel(model.target))")
-            .accessibilityIdentifier("open-target")
             .popover(isPresented: $model.targetPickerPresented, arrowEdge: .bottom) {
-                TargetPickerPopover(targets: model.targets, current: model.target, choose: { value in
-                    model.target = value
-                    model.targetPickerPresented = false
-                })
+                DropdownPopover(
+                    options: model.targets.map { DropdownPopover.Option(id: $0, label: PickerModel.targetLabel($0)) },
+                    current: model.target, identifier: "target-picker", optionIdentifier: "target-option") { value in
+                        model.target = value
+                        model.targetPickerPresented = false
+                    }
             }
             if !model.isForm {
-                Text("⌃O").font(.system(size: 10)).foregroundStyle(PickerStyle.foreground.opacity(0.65))
+                Text("⌃O").font(.system(size: PickerStyle.scaled(10))).foregroundStyle(PickerStyle.foreground.opacity(0.65))
             }
         }
         .fixedSize(horizontal: true, vertical: false)
     }
 
+    /// Cycles the machine filter; ⌃S / ⌃⇧S do the same from the keyboard.
+    private var hostFilterControl: some View {
+        Button { model.cycleHostFilter(backward: false) } label: {
+            HStack(spacing: 4) {
+                Text(model.hostFilterLabel(model.hostFilter))
+                    .font(.system(size: PickerStyle.scaled(11), weight: model.hostFilter.isEmpty ? .regular : .medium))
+                    .foregroundStyle(PickerStyle.foreground.opacity(model.hostFilter.isEmpty ? 0.75 : 0.9))
+                Text("⌃S").font(.system(size: PickerStyle.scaled(10))).foregroundStyle(PickerStyle.foreground.opacity(0.65))
+            }
+        }
+        .buttonStyle(.plain)
+        .focusable(false)
+        .fixedSize()
+        .disabled(model.busy || !model.contextReady)
+        .help("Show one machine's sessions and directories. Press Ctrl+S or Ctrl+Shift+S to change.")
+        .accessibilityLabel("Machine filter: \(model.hostFilterLabel(model.hostFilter))")
+        .accessibilityIdentifier("host-filter")
+    }
+
     private var demoBadge: some View {
-        Text("Demo").font(.system(size: 10)).foregroundStyle(.tertiary)
+        Text("Demo").font(.system(size: PickerStyle.scaled(10))).foregroundStyle(.tertiary)
             .accessibilityIdentifier("demo-indicator")
     }
 
@@ -1136,6 +1193,9 @@ struct PickerView: View {
 
 // All selector triggers share one themed surface, radius, outline and focus state.
 private struct PickerDropdownControl: ViewModifier {
+    /// Keys that open a focused dropdown: arrows, Return, keypad Enter, and Space.
+    static let openKeys: Set<KeyEquivalent> = DropdownKeys.choose.union([.upArrow, .downArrow])
+
     let highlighted: Bool
     var hovered = false
 

@@ -54,6 +54,11 @@ final class LocalTests: XCTestCase {
                 XCTAssertEqual(result.blockID ?? "", "b1")
                 let s = try RaptorPullrequest.load(path)
                 XCTAssertTrue(s.released, "successful selection did not release setup")
+                // A plain worktree's session follows <repo>-<worktree>; its tab
+                // keeps the folder name.
+                let calls = try readLog(env)
+                let create = target == "session" ? "rex new base-worktree -c " : "rex window new -s s1 worktree -c "
+                XCTAssertTrue(calls.contains(create), "expected \(create) in \(calls)")
             }
         }
     }

@@ -118,6 +118,8 @@ func fixture(_ env: TestEnv) throws -> (repo: String, cfg: RaptorConfig, ctx: Ct
       echo '{"session_id":"new-session","initial_windows":[{"window_id":"new-window","block_ids":["new-block"]}]}' ;;
      -C)
       if [ "$TASK_FAIL" = focus ]; then echo 'focus failed' >&2; exit 1; fi ;;
+     session)
+      if [ "$TASK_FAIL" = rename ]; then echo 'rename failed' >&2; exit 1; fi ;;
     esac
     """#
     try writeExecutable(bin + "/rex", script)

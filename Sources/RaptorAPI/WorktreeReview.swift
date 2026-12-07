@@ -195,11 +195,7 @@ extension Handler {
             sid = try Params.string(obj, "session_id")
             host = try Rex.deletionHost(Params.string(obj, "host"))
             guard try Params.string(obj, "kind") == "session" else { throw MessageError("Delete requires kind=session") }
-            func validateOrigin() throws {
-                if host.isEmpty {
-                    try Rex.validateDeletionOrigin(sid, origins: [ctxSnapshot().session, RaptorPaths.env("REX_SESSION") ?? ""])
-                }
-            }
+            func validateOrigin() throws { try validatePickerOrigin(sid) }
             try validateOrigin()
             if method == "sessions.delete.preview" {
                 let discoverOnly = try Params.bool(obj, "discover_only")

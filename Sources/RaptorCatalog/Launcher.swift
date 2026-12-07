@@ -99,9 +99,8 @@ public struct LauncherItem: Equatable, Encodable {
 
 public extension Catalog {
     /// LauncherItems composes the flat launcher: pinned rows, the origin session,
-    /// then other sessions and each host's directories in their existing order. Directories whose label already
-    /// has a live session on the same host are skipped: selecting the session is
-    /// the same action. A query fuzzy-ranks the composed rows over label, path,
+    /// then other sessions and each host's directories in their existing order.
+    /// A query fuzzy-ranks the composed rows over label, path,
     /// and host, with matching sessions before directories.
     static func launcherItems(
         _ groups: [HostGroup], _ hostOrder: [String], _ hostDirs: [String: [Directory]],
@@ -138,7 +137,7 @@ public extension Catalog {
                 host = localDisplay
             }
             return LauncherItem(
-                kind: "dir", id: item.path, path: item.path, label: item.label,
+                kind: "dir", id: directoryID(host: host, path: item.path, local: identityLocal), path: item.path, label: item.label,
                 host: host, local: identityLocal, pinned: pinned, state: item.state, working: item.working,
                 unreadDone: item.unreadDone, completionSources: item.completionSources
             )
@@ -164,23 +163,12 @@ public extension Catalog {
             }
             rows[0] = active
         }
-        var taken = Set<String>()
-        for group in groups {
-            if group.reachable {
-                for entry in group.entries {
-                    taken.insert(group.label + "\u{0}" + entry.label)
-                }
-            }
-        }
         for host in hostOrder {
             guard let items = hostDirs[host] else {
                 continue
             }
             let local = host == Rex.localHostLabel
             for item in items {
-                if taken.contains(host + "\u{0}" + item.label) {
-                    continue
-                }
                 rows.append(dir(host, local, item, local && item.pinned))
             }
         }
@@ -190,6 +178,10 @@ public extension Catalog {
         }
         let scored = rankLauncherItems(rows, query)
         return scored.map { rows[$0.index] }
+    }
+
+    static func directoryID(host: String, path: String, local: Bool) -> String {
+        local || host.isEmpty ? path : "dir:\(host.utf8.count):\(host)\(path)"
     }
 
     /// FilterLauncherItems applies the query to a cached (unfiltered) launcher
@@ -213,7 +205,7 @@ public extension Catalog {
     static func typedPathLauncherItem(_ query: String, _ items: [LauncherItem]) -> LauncherItem? {
         guard let directory = typedPathDirectory(query, []) else { return nil }
         let canonical = canonicalPath(directory.path)
-        for item in items where item.kind == "dir" && canonicalPath(item.path) == canonical {
+        for item in items where item.kind == "dir" && item.local && canonicalPath(item.path) == canonical {
             return nil
         }
         return LauncherItem(

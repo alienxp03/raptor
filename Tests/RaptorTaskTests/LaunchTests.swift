@@ -1,5 +1,7 @@
 import XCTest
+import RaptorPaths
 import RaptorPullrequest
+import RaptorRex
 import RaptorWorktree
 @testable import RaptorTask
 
@@ -33,8 +35,36 @@ final class LaunchTests: XCTestCase {
         XCTAssertEqual(result.blockID, "new-block")
         let calls = try readText(log)
         XCTAssertTrue(calls.contains("window\nnew\n-s\norigin-session"), calls)
-        XCTAssertTrue(calls.contains("session\nrename\norigin-session\n" + result.branch), calls)
+        XCTAssertTrue(calls.contains("session\nrename\norigin-session\n" + Rex.sessionName("", result.path)), calls)
         XCTAssertFalse(calls.contains("CALL\nnew\n"), calls)
+    }
+
+    /// The bootstrap session's creation hint carries its new name, and only
+    /// once the rename succeeded.
+    func testFinishPublishesSessionNameOnlyAfterRename() throws {
+        func hints() -> [[String: Any]] {
+            let dir = RaptorPaths.cacheDir() + "/launcher-creations"
+            return ((try? FileManager.default.contentsOfDirectory(atPath: dir)) ?? []).filter { $0.hasSuffix(".json") }.compactMap {
+                FileManager.default.contents(atPath: dir + "/" + $0).flatMap { try? JSONSerialization.jsonObject(with: $0) as? [String: Any] }
+            }
+        }
+        for failRename in [false, true] {
+            let env = TestEnv()
+            defer { env.restore() }
+            let (repo, cfg, ctx, _) = try fixture(env)
+            if failRename {
+                env.set("TASK_FAIL", "rename")
+                XCTAssertThrowsError(try RaptorTask.start(ctx: ctx, cfg: cfg, explicitRepo: repo, resumePath: "", inSession: true)) { error in
+                    XCTAssertTrue(String(describing: error).contains("rename"), "\(error)")
+                }
+                XCTAssertTrue(hints().filter { $0["id"] as? String == ctx.session }.isEmpty, "a failed rename was published: \(hints())")
+            } else {
+                let result = try RaptorTask.start(ctx: ctx, cfg: cfg, explicitRepo: repo, resumePath: "", inSession: true)
+                let published = hints().filter { $0["id"] as? String == ctx.session }
+                XCTAssertEqual(published.count, 1, "\(hints())")
+                XCTAssertEqual(published.first?["label"] as? String, Rex.sessionName("", result.path))
+            }
+        }
     }
 
     func testLaunchSelectionFailurePreservesProgressSessionIdentity() throws {

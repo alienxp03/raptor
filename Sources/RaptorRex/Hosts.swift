@@ -54,6 +54,13 @@ struct HostAppClient: Decodable {
     var infoKind: String
     var infoLabel: String
 
+    init(clientID: String, infoKind: String, infoLabel: String, connectionState: String) {
+        self.clientID = clientID
+        self.infoKind = infoKind
+        self.infoLabel = infoLabel
+        self.connectionState = connectionState
+    }
+
     init(from decoder: Decoder) throws {
         let c = try decoder.container(keyedBy: CodingKeys.self)
         clientID = (try? c.decode(String.self, forKey: .clientID)) ?? ""
@@ -144,6 +151,23 @@ public extension Rex {
             return ""
         }
         return uniqueAppClient(appClientsOn(host) ?? [], label)
+    }
+
+    /// A remote shortcut can omit the local client ID. In that case the
+    /// originating pane's owner is already an ID on the destination server.
+    static func requestingApp(on host: String, context: Ctx) throws -> String {
+        if !context.client.isEmpty {
+            let app = appClientOn(host, clientLabel(context.client))
+            if !app.isEmpty { return app }
+        } else if !context.session.isEmpty, !context.block.isEmpty {
+            let out = try apiCallOn(host, context.session, "session.describe_block", ["block_id": context.block])
+            let reply = try JSONSerialization.jsonObject(with: Data(out.utf8)) as? [String: Any]
+            if let block = reply?["block"] as? [String: Any], let owner = block["owner"] as? String,
+               owner.hasPrefix("client:"), (appClientsOn(host) ?? []).contains(where: {
+                   $0.clientID == owner && $0.infoKind == "app" && $0.connectionState != "lost"
+               }) { return owner }
+        }
+        throw RexError("Could not identify the requesting Rex app on \(host).")
     }
 }
 
@@ -278,7 +302,7 @@ extension Rex {
 
     /// NormalizeHost collapses a local display name to the empty host so actions
     /// take the local code path.
-    static func normalizeHost(_ host: String) -> String {
+    public static func normalizeHost(_ host: String) -> String {
         if isLocalHost(host) {
             return ""
         }

@@ -1,5 +1,7 @@
 import Foundation
+import RaptorConfig
 import RaptorPaths
+import RaptorWorktree
 
 /// Port of Go's filepath.Clean: lexical slash-path normalization.
 func pathClean(_ path: String) -> String {
@@ -84,6 +86,23 @@ func evalSymlinks(_ path: String) -> String? {
 }
 
 /// Go's exec.LookPath: resolves a bare command name against PATH.
+/// The instant launcher's agent: the saved default, else the first installed
+/// of the form's choices (Pi, Claude, Codex by default).
+func instantAgent(_ cfg: RaptorConfig) -> (name: String, path: String)? {
+    for name in cfg.instantAgentCandidates() {
+        if let path = lookPath(name) { return (name, path) }
+    }
+    return nil
+}
+
+func agentTitle(_ name: String) -> String {
+    name.prefix(1).uppercased() + name.dropFirst()
+}
+
+func missingAgentError(_ cfg: RaptorConfig) -> MessageError {
+    MessageError("no agent executable found (tried \(cfg.instantAgentCandidates().joined(separator: ", "))); install one on this host before creating a task")
+}
+
 func lookPath(_ name: String) -> String? {
     if name.contains("/") { return FileManager.default.fileExists(atPath: name) ? name : nil }
     let path = RaptorPaths.env("PATH") ?? "/usr/bin:/bin:/usr/sbin:/sbin"

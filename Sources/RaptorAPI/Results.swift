@@ -223,15 +223,17 @@ struct LauncherCacheEntry {
     var timestamp: Date
     // Go zero time when absent (scan_started omitted on disk).
     var scanStarted: Date
+    var sessionScanStarted: Date?
     var items: [LauncherItem]?
     var hosts: [HostHeader]?
 
     init(
         timestamp: Date = Rex.zeroTime, scanStarted: Date = Rex.zeroTime,
-        items: [LauncherItem]? = nil, hosts: [HostHeader]? = nil
+        items: [LauncherItem]? = nil, hosts: [HostHeader]? = nil, sessionScanStarted: Date? = nil
     ) {
         self.timestamp = timestamp
         self.scanStarted = scanStarted
+        self.sessionScanStarted = sessionScanStarted
         self.items = items
         self.hosts = hosts
     }
@@ -241,6 +243,9 @@ func encodeLauncherCache(_ entry: LauncherCacheEntry) -> Data {
     var out = "{\"timestamp\":\"" + formatRFC3339Nano(entry.timestamp) + "\""
     if entry.scanStarted != Rex.zeroTime {
         out += ",\"scan_started\":\"" + formatRFC3339Nano(entry.scanStarted) + "\""
+    }
+    if let started = entry.sessionScanStarted {
+        out += ",\"session_scan_started\":\"" + formatRFC3339Nano(started) + "\""
     }
     out += ",\"items\":" + (entry.items.map { "[" + $0.map { encodedJSONString($0) }.joined(separator: ",") + "]" } ?? "null")
     out += ",\"hosts\":" + (entry.hosts.map { "[" + $0.map { $0.js().encode() }.joined(separator: ",") + "]" } ?? "null")
@@ -259,6 +264,8 @@ func decodeLauncherCache(_ data: Data) -> LauncherCacheEntry? {
             if case .string(let s) = value { entry.timestamp = parseRFC3339(s) ?? Rex.zeroTime }
         case "scan_started":
             if case .string(let s) = value { entry.scanStarted = parseRFC3339(s) ?? Rex.zeroTime }
+        case "session_scan_started":
+            if case .string(let s) = value { entry.sessionScanStarted = parseRFC3339(s) }
         case "items":
             guard case .array(let items) = value else {
                 if case .null = value { continue }
@@ -328,7 +335,9 @@ func decodeLauncherItem(_ value: JSONValue) -> LauncherItem? {
         }
     }
     return LauncherItem(
-        kind: str("kind"), id: str("id"), path: str("path"), sessionID: str("session_id"),
+        kind: str("kind"), id: str("kind") == "dir"
+            ? Catalog.directoryID(host: str("host"), path: str("path"), local: bool("is_local")) : str("id"),
+        path: str("path"), sessionID: str("session_id"),
         label: str("label"), sessionLabel: str("session_label"), host: str("host"), active: bool("active"),
         local: bool("is_local"), pinned: bool("is_pinned"), pinSlot: pinSlot, state: str("state"), working: bool("working"),
         completionSources: sources)
