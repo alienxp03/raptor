@@ -25,7 +25,7 @@ sidecar. The ZIP contains only the binary and plugin.
 
 ## Stable release
 
-Push a version tag from tested `master`, e.g. `v0.1.0`. The release workflow
+Push a version tag from the tested default branch, e.g. `v0.1.0`. The release workflow
 runs Swift, Lua, native Mac, and formula checks, builds the universal archive,
 and creates a **draft** GitHub release containing the ZIP, checksum, and
 Homebrew formula. It verifies the binary reports the tag's version.
