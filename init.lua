@@ -517,6 +517,49 @@ function M.setup(options)
 		end,
 	})
 
+	-- The app on a remote host is the origin pane's owner there (each server has
+	-- its own client for the app). Nil unless that owner is a connected app.
+	local function remote_app_client(api, ctx)
+		local described = try_call(api, "session.describe_block", { session_id = ctx.session_id, block_id = ctx.block_id })
+		local owner = described and described.block and described.block.owner
+		if type(owner) ~= "string" or owner:sub(1, 7) ~= "client:" then return nil end
+		local listing = try_call(api, "client.list", { kinds = { "app" } })
+		for _, client in ipairs(listing and listing.clients or {}) do
+			if client.client_id == owner and client.info and client.info.kind == "app"
+				and client.connection_state ~= "lost" then
+				return owner
+			end
+		end
+		return nil
+	end
+
+	-- Switch the requesting app to a window just opened in the origin session.
+	-- Locally the app is waiting on this action, so the select is queued on it
+	-- (a nested select would deadlock). Remotely the app's client on that host
+	-- performs it. Returns nil, or why the switch failed.
+	local function select_new_window(api, server, ctx, window_id)
+		local selection = { session_id = ctx.session_id, window_id = window_id }
+		if not server then
+			if not (rex.client and rex.client.queue) then return "this Rex cannot queue a selection" end
+			local queued, result, err = pcall(rex.client.queue, "session.select", selection)
+			if not queued or result == false or err ~= nil then
+				return tostring(not queued and result or err or "the app rejected the selection")
+			end
+			return nil
+		end
+		local client = remote_app_client(api, ctx)
+		if client == nil then return "could not identify the Rex app on " .. server end
+		local _, err = try_call(api, "client.perform", {
+			client_id = client, action = "session.select", args = selection, timeout_ms = 10000,
+		})
+		if err ~= nil then return tostring(err) end
+		return nil
+	end
+
+	-- Codex 0.174 opens on a large animated logo in tall windows; start on its
+	-- plain screen instead. The flag works the same on every host.
+	local agent_commands = { claude = { "claude" }, codex = { "codex", "-c", "tui.animations=false" } }
+
 	for _, agent in ipairs({ { "claude", "Claude" }, { "codex", "Codex" } }) do
 		local name, title = agent[1], agent[2]
 		rex.action({
@@ -531,8 +574,8 @@ function M.setup(options)
 				end
 				-- Direct server calls on the host that owns the pane: no backend
 				-- process, and no nested client select (the app is waiting for this
-				-- action, so that deadlocks until timeout). The new window becomes
-				-- the session's active tab. Rex starts the agent with the host's login
+				-- action, so that deadlocks until timeout). The app then switches to
+				-- the new tab. Rex starts the agent with the host's login
 				-- PATH; a missing agent leaves the tab open showing "not found".
 				local server = remote_server(ctx)
 				local where = server and (" on " .. server) or ""
@@ -543,9 +586,13 @@ function M.setup(options)
 					session_id = ctx.session_id,
 					window_label = title,
 					layout = { block = { flavor = "com.superlogical.terminal.shell", label = title,
-						options = { command = { name }, cwd = dir } } },
+						options = { command = agent_commands[name], cwd = dir } } },
 				})
 				if opened == nil then error("raptor: could not open " .. title .. where .. ": " .. tostring(err), 0) end
+				local failed = select_new_window(api, server, ctx, opened.window_id)
+				if failed then
+					error("raptor: opened " .. title .. where .. " but could not switch to it: " .. failed, 0)
+				end
 				return { server = server, session_id = ctx.session_id, window_id = opened.window_id, path = dir }
 			end,
 		})
