@@ -22,13 +22,20 @@ local local_calls, remote_calls = {}, {}
 local local_pwd, remote_pwd = { value = "/Users/me/repo" }, { value = "file://devbox/home/me/repo%20x" }
 local local_fail, remote_fail = { value = false }, { value = false }
 local here = server(local_calls, local_pwd, local_fail)
-local queued = {}
+local queued, spawned = {}, {}
 rex = {
  client = { queue = function(action, args) queued[#queued+1] = { action = action, args = args } end },
  action = function(a) actions[a.name] = a.run end,
  call = here.call,
  server = function(name) assert(name == "devbox") return server(remote_calls, remote_pwd, remote_fail) end,
- exec = function() error("launch must not run the backend or a nested Rex CLI") end,
+ session = { describe_block = function(args) return { block = { owner = "client:mac" } } end },
+ -- Only the detached repeat of the local select may run, never the backend.
+ exec = function(cmd)
+  assert(cmd[1] == "/bin/sh" and cmd[3]:find("session.select", 1, true) and cmd[3]:find("&$"),
+   "launch must not run the backend or a nested Rex CLI that blocks")
+  spawned[#spawned+1] = cmd
+  return { ok = true, stdout = "", stderr = "" }
+ end,
 }
 dofile("init.lua").setup({ bin = "/demo/raptor" })
 local claude, codex = actions.raptor_agent_here_claude, actions.raptor_agent_here_codex
@@ -37,13 +44,22 @@ assert(claude and codex)
 local result = claude({ session_id = "s", block_id = "b" })
 assert(result.session_id == "s" and result.window_id == "window:new" and result.path == "/Users/me/repo" and result.server == nil)
 local call = local_calls[#local_calls]
-assert(call.method == "session.new_window" and call.args.session_id == "s" and call.args.window_label == "Claude")
+assert(call.method == "session.new_window" and call.args.session_id == "s" and call.args.window_label == nil
+	and call.args.layout.block.label == nil)
 assert(#call.args.layout.block.options.command == 1 and call.args.layout.block.options.command[1] == "claude")
 assert(call.args.layout.block.options.cwd == "/Users/me/repo")
 assert(#remote_calls == 0)
 -- The app waiting on the action switches to the new tab through its queue.
 assert(#queued == 1 and queued[1].action == "session.select")
 assert(queued[1].args.session_id == "s" and queued[1].args.window_id == "window:new")
+-- The queued select can beat the app's view of the new window, so a detached
+-- process repeats it for the origin pane's owner once the action has returned.
+assert(#spawned == 1)
+local repeat_args = { table.unpack(spawned[1], 4) }
+assert(repeat_args[1]:find("/rex$") and repeat_args[2]:find("^unix://"))
+assert(repeat_args[3] == "client:mac" and repeat_args[4] == "s" and repeat_args[5] == "window:new")
+claude({ session_id = "s", block_id = "b", client_id = "client:given" })
+assert(#spawned == 2 and spawned[2][6] == "client:given")
 
 local theme_reply = { foreground = "#40374f", background = "#f7f4fb" }
 local original_exec = rex.exec
@@ -63,7 +79,8 @@ for _, c in ipairs(remote_calls) do
  if c.method == "session.new_window" then opened_call = c end
  if c.method == "client.perform" then perform = c end
 end
-assert(opened_call.args.session_id == "rs" and opened_call.args.window_label == "Codex")
+assert(opened_call.args.session_id == "rs" and opened_call.args.window_label == nil
+	and opened_call.args.layout.block.label == nil)
 local cmd = opened_call.args.layout.block.options.command
 -- Codex starts exactly as the user's own config sets it up: any -c override
 -- would force Codex's embedded mode (no shared background server).
@@ -73,7 +90,7 @@ assert(colors.foreground == theme_reply.foreground and colors.background == them
 -- Remotely the app's own client on that host selects the new tab; the local queue is untouched.
 assert(perform and perform.args.client_id == "client:app" and perform.args.action == "session.select")
 assert(perform.args.args.session_id == "rs" and perform.args.args.window_id == "window:new")
-assert(#queued == 1)
+assert(#queued == 2 and #spawned == 2, "remote launches must not use the local queue or repeat")
 -- A pane the CLI created has no owner: the host's only connected app switches.
 local function last_perform()
  for i = #remote_calls, 1, -1 do if remote_calls[i].method == "client.perform" then return remote_calls[i] end end

@@ -537,10 +537,26 @@ function M.setup(options)
 		return nil
 	end
 
+	-- The queued select can reach the app before the app has seen the new
+	-- window, and the app silently ignores a select for a window it doesn't
+	-- know, so the view sometimes stays put. A detached process repeats the
+	-- select after the action returns: by then the app knows the window and is
+	-- no longer waiting on this action, so it cannot deadlock. A repeat select
+	-- of the shown tab changes nothing.
+	local function reselect_later(client_id, selection)
+		if type(client_id) ~= "string" or client_id == "" then return end
+		local select = "\"$0\" --autostart=false --server \"$1\" --timeout 5s -C \"$2\" do session.select"
+			.. " session_id=\"$3\" window_id=\"$4\""
+		pcall(rex.exec, { "/bin/sh", "-c",
+			"(for d in 0.2 0.8; do sleep \"$d\"; " .. select .. "; done) </dev/null >/dev/null 2>&1 &",
+			cfg.rex_cli, local_socket, client_id, selection.session_id, selection.window_id }, { timeout = 5 })
+	end
+
 	-- Switch the requesting app to a window just opened in the origin session.
 	-- Locally the app is waiting on this action, so the select is queued on it
-	-- (a nested select would deadlock). Remotely the app's client on that host
-	-- performs it. Returns nil, or why the switch failed.
+	-- (a nested select would deadlock), then repeated once the action is done.
+	-- Remotely the app's client on that host performs it. Returns nil, or why
+	-- the switch failed.
 	local function select_new_window(api, server, ctx, window_id)
 		local selection = { session_id = ctx.session_id, window_id = window_id }
 		if not server then
@@ -549,6 +565,8 @@ function M.setup(options)
 			if not queued or result == false or err ~= nil then
 				return tostring(not queued and result or err or "the app rejected the selection")
 			end
+			local resolved, owner = pcall(resolve_context, ctx)
+			reselect_later(resolved and owner.client_id or ctx.client_id, selection)
 			return nil
 		end
 		local client = remote_app_client(api, ctx)
@@ -596,8 +614,9 @@ function M.setup(options)
 				if server and name == "codex" then options.theme = remote_codex_theme(ctx) end
 				local opened, err = try_call(api, "session.new_window", {
 					session_id = ctx.session_id,
-					window_label = title,
-					layout = { block = { flavor = "com.superlogical.terminal.shell", label = title,
+					-- No window or pane label: like a regular tab, the agent's
+					-- terminal title names it (a fixed label would override that).
+					layout = { block = { flavor = "com.superlogical.terminal.shell",
 						options = options } },
 				})
 				if opened == nil then error("raptor: could not open " .. title .. where .. ": " .. tostring(err), 0) end
