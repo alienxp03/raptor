@@ -2,15 +2,15 @@
 -- opened with direct server calls on the host that owns the pane.
 local actions = {}
 local remote_owner = { value = "client:app" }
+local remote_apps = { value = { { client_id = "client:app", info = { kind = "app" }, connection_state = "connected" },
+ { client_id = "client:lost", info = { kind = "app" }, connection_state = "lost" },
+ { client_id = "client:cli", info = { kind = "cli" } } } }
 local function server(log, pwd, fail)
  return { call = function(method, args)
   log[#log+1] = { method = method, args = args }
   if method == "block.method" then return { pwd = pwd.value } end
   if method == "session.describe_block" then return { block = { owner = remote_owner.value } } end
-  if method == "client.list" then
-   return { clients = { { client_id = "client:app", info = { kind = "app" }, connection_state = "connected" },
-    { client_id = "client:cli", info = { kind = "cli" } } } }
-  end
+  if method == "client.list" then return { clients = remote_apps.value } end
   if method == "client.perform" then return {} end
   if method == "session.new_window" then
    if fail.value then error("session_not_found") end
@@ -59,10 +59,22 @@ assert(cmd[1] == "codex" and cmd[2] == "-c" and cmd[3] == "tui.animations=false"
 assert(perform and perform.args.client_id == "client:app" and perform.args.action == "session.select")
 assert(perform.args.args.session_id == "rs" and perform.args.args.window_id == "window:new")
 assert(#queued == 1)
--- No connected app owns the pane: the tab stays open and the error says why.
-remote_owner.value = "client:cli"
+-- A pane the CLI created has no owner: the host's only connected app switches.
+local function last_perform()
+ for i = #remote_calls, 1, -1 do if remote_calls[i].method == "client.perform" then return remote_calls[i] end end
+end
+remote_owner.value = nil
+assert(codex({ session_id = "rs", block_id = "rb", server = "devbox" }).server == "devbox")
+assert(last_perform().args.client_id == "client:app")
+-- Two connected apps and no owner: ambiguous, so the tab stays open and the error says why.
+table.insert(remote_apps.value, { client_id = "client:other", info = { kind = "app" }, connection_state = "connected" })
 local ok0, err0 = pcall(codex, { session_id = "rs", block_id = "rb", server = "devbox" })
 assert(not ok0 and tostring(err0):find("opened Codex on devbox but could not switch to it", 1, true))
+-- The owner still wins when several apps are connected.
+remote_owner.value = "client:other"
+codex({ session_id = "rs", block_id = "rb", server = "devbox" })
+assert(last_perform().args.client_id == "client:other")
+table.remove(remote_apps.value)
 remote_owner.value = "client:app"
 
 local count = #local_calls

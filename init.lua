@@ -517,19 +517,23 @@ function M.setup(options)
 		end,
 	})
 
-	-- The app on a remote host is the origin pane's owner there (each server has
-	-- its own client for the app). Nil unless that owner is a connected app.
+	-- The app's client on a remote host (each server has its own client for the
+	-- app): the origin pane's owner when that is a connected app, else the only
+	-- connected app on the host. Panes the CLI created (sessions the backend
+	-- opened over SSH) have no owner. Nil when neither identifies one app.
 	local function remote_app_client(api, ctx)
 		local described = try_call(api, "session.describe_block", { session_id = ctx.session_id, block_id = ctx.block_id })
 		local owner = described and described.block and described.block.owner
-		if type(owner) ~= "string" or owner:sub(1, 7) ~= "client:" then return nil end
 		local listing = try_call(api, "client.list", { kinds = { "app" } })
+		local apps = {}
 		for _, client in ipairs(listing and listing.clients or {}) do
-			if client.client_id == owner and client.info and client.info.kind == "app"
-				and client.connection_state ~= "lost" then
-				return owner
+			if type(client.client_id) == "string" and client.client_id:sub(1, 7) == "client:"
+				and client.info and client.info.kind == "app" and client.connection_state ~= "lost" then
+				if client.client_id == owner then return owner end
+				apps[#apps + 1] = client.client_id
 			end
 		end
+		if #apps == 1 then return apps[1] end
 		return nil
 	end
 
