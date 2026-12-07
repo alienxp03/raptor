@@ -45,6 +45,17 @@ assert(#remote_calls == 0)
 assert(#queued == 1 and queued[1].action == "session.select")
 assert(queued[1].args.session_id == "s" and queued[1].args.window_id == "window:new")
 
+local theme_reply = { foreground = "#40374f", background = "#f7f4fb" }
+local original_exec = rex.exec
+rex.exec = function(command, opts)
+ if command[1] ~= "/demo/raptor" then return original_exec(command, opts) end
+ assert(command[#command] == "api" and opts.stdin == '{"id":1,"method":"theme","params":{}}\n')
+ return { ok = true, stdout = "theme response" }
+end
+rex.json = { decode = function(s)
+ assert(s == "theme response")
+ return { result = { theme = theme_reply } }
+end }
 local remote = codex({ session_id = "rs", block_id = "rb", server = "devbox" })
 assert(remote.server == "devbox" and remote.path == "/home/me/repo x")
 local opened_call, perform
@@ -57,6 +68,8 @@ local cmd = opened_call.args.layout.block.options.command
 -- Codex starts exactly as the user's own config sets it up: any -c override
 -- would force Codex's embedded mode (no shared background server).
 assert(cmd[1] == "codex" and #cmd == 1)
+local colors = opened_call.args.layout.block.options.theme
+assert(colors.foreground == theme_reply.foreground and colors.background == theme_reply.background)
 -- Remotely the app's own client on that host selects the new tab; the local queue is untouched.
 assert(perform and perform.args.client_id == "client:app" and perform.args.action == "session.select")
 assert(perform.args.args.session_id == "rs" and perform.args.args.window_id == "window:new")
@@ -66,7 +79,14 @@ local function last_perform()
  for i = #remote_calls, 1, -1 do if remote_calls[i].method == "client.perform" then return remote_calls[i] end end
 end
 remote_owner.value = nil
+theme_reply = { error = "theme unavailable" }
 assert(codex({ session_id = "rs", block_id = "rb", server = "devbox" }).server == "devbox")
+for i = #remote_calls, 1, -1 do
+ if remote_calls[i].method == "session.new_window" then
+  assert(remote_calls[i].args.layout.block.options.theme == nil)
+  break
+ end
+end
 assert(last_perform().args.client_id == "client:app")
 -- Two connected apps and no owner: ambiguous, so the tab stays open and the error says why.
 table.insert(remote_apps.value, { client_id = "client:other", info = { kind = "app" }, connection_state = "connected" })

@@ -560,6 +560,20 @@ function M.setup(options)
 		return nil
 	end
 
+	-- Codex queries the terminal's default colors during startup. Supply them
+	-- when creating the remote pane, before the viewing app selects it.
+	local function remote_codex_theme(ctx)
+		local command = base_cmd(ctx)
+		command[#command + 1] = "api"
+		local result = rex.exec(command, { stdin = '{"id":1,"method":"theme","params":{}}\n', timeout = 3 })
+		if not result or not result.ok then return nil end
+		local ok, reply = pcall(rex.json.decode, result.stdout)
+		local theme = ok and type(reply) == "table" and reply.result and reply.result.theme
+		if type(theme) == "table" and theme.foreground and theme.background then
+			return { foreground = theme.foreground, background = theme.background }
+		end
+	end
+
 	for _, agent in ipairs({ { "claude", "Claude" }, { "codex", "Codex" } }) do
 		local name, title = agent[1], agent[2]
 		rex.action({
@@ -572,21 +586,19 @@ function M.setup(options)
 				if ctx.session_id == nil or ctx.block_id == nil then
 					error("raptor: agent here needs a session and origin pane", 0)
 				end
-				-- Direct server calls on the host that owns the pane: no backend
-				-- process, and no nested client select (the app is waiting for this
-				-- action, so that deadlocks until timeout). The app then switches to
-				-- the new tab. Rex starts the agent with the host's login
-				-- PATH; a missing agent leaves the tab open showing "not found".
+				-- Create the tab on the host that owns the origin pane.
 				local server = remote_server(ctx)
 				local where = server and (" on " .. server) or ""
 				local api = server_api(server)
 				local dir = origin_dir(api, ctx)
 				if dir == "" then error("raptor: could not tell which folder the pane is in" .. where, 0) end
+				local options = { command = { name }, cwd = dir }
+				if server and name == "codex" then options.theme = remote_codex_theme(ctx) end
 				local opened, err = try_call(api, "session.new_window", {
 					session_id = ctx.session_id,
 					window_label = title,
 					layout = { block = { flavor = "com.superlogical.terminal.shell", label = title,
-						options = { command = { name }, cwd = dir } } },
+						options = options } },
 				})
 				if opened == nil then error("raptor: could not open " .. title .. where .. ": " .. tostring(err), 0) end
 				local failed = select_new_window(api, server, ctx, opened.window_id)
