@@ -54,7 +54,9 @@ for _, c in ipairs(remote_calls) do
 end
 assert(opened_call.args.session_id == "rs" and opened_call.args.window_label == "Codex")
 local cmd = opened_call.args.layout.block.options.command
-assert(cmd[1] == "codex" and cmd[2] == "-c" and cmd[3] == "tui.animations=false" and #cmd == 3)
+-- Codex starts exactly as the user's own config sets it up: any -c override
+-- would force Codex's embedded mode (no shared background server).
+assert(cmd[1] == "codex" and #cmd == 1)
 -- Remotely the app's own client on that host selects the new tab; the local queue is untouched.
 assert(perform and perform.args.client_id == "client:app" and perform.args.action == "session.select")
 assert(perform.args.args.session_id == "rs" and perform.args.args.window_id == "window:new")

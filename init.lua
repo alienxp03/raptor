@@ -560,10 +560,6 @@ function M.setup(options)
 		return nil
 	end
 
-	-- Codex 0.174 opens on a large animated logo in tall windows; start on its
-	-- plain screen instead. The flag works the same on every host.
-	local agent_commands = { claude = { "claude" }, codex = { "codex", "-c", "tui.animations=false" } }
-
 	for _, agent in ipairs({ { "claude", "Claude" }, { "codex", "Codex" } }) do
 		local name, title = agent[1], agent[2]
 		rex.action({
@@ -590,7 +586,7 @@ function M.setup(options)
 					session_id = ctx.session_id,
 					window_label = title,
 					layout = { block = { flavor = "com.superlogical.terminal.shell", label = title,
-						options = { command = agent_commands[name], cwd = dir } } },
+						options = { command = { name }, cwd = dir } } },
 				})
 				if opened == nil then error("raptor: could not open " .. title .. where .. ": " .. tostring(err), 0) end
 				local failed = select_new_window(api, server, ctx, opened.window_id)
