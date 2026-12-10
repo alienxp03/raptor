@@ -200,6 +200,67 @@ final class EventsTests: APITestCase {
         }
     }
 
+    func testWarmReopenFindsNewDirectoryWithoutRexEvent() throws {
+        let dir = makeTempDir()
+        env.set("XDG_CACHE_HOME", dir)
+        env.set("PATH", dir + ":" + (env.get("PATH") ?? ""))
+        // No native event stream (a directory visit need not emit a Rex event).
+        try put(dir + "/rex", "#!/bin/sh\nexit 0\n")
+        let h = warmHandler()
+        let gate = SnapshotsTests.BlockingHook()
+        let scans = Counter()
+        h.loadSnapshot = { _, launcher in
+            XCTAssertTrue(launcher)
+            _ = scans.add()
+            gate.markStarted()
+            gate.waitRelease(10)
+            return ([], [LauncherItem(kind: "dir", id: "/DataAnnotation", path: "/DataAnnotation",
+                                      label: "DataAnnotation", local: true)], nil, nil)
+        }
+
+        let input = Pipe()
+        let output = EventOutput()
+        let stopped = DispatchSemaphore(value: 0)
+        Thread {
+            defer { stopped.signal() }
+            do { try h.serve(input: PipeInput(input), output: output) }
+            catch { XCTFail("serve: \(error)") }
+        }.start()
+        defer {
+            gate.release()
+            try? input.fileHandleForWriting.close()
+            XCTAssertEqual(stopped.wait(timeout: .now() + 5), .success)
+            waitSnapshot(h)
+        }
+
+        func request(_ id: Int, _ method: String, _ params: String) throws {
+            let line = "{\"id\":\(id),\"method\":\"\(method)\",\"params\":\(params)}\n"
+            try input.fileHandleForWriting.write(contentsOf: Data(line.utf8))
+        }
+        func read() throws -> [String: String] {
+            let line = try XCTUnwrap(output.feed.pop(timeout: 3)?.line)
+            return rawFields(String(decoding: line, as: UTF8.self))
+        }
+
+        try request(1, "events.subscribe", "{\"enabled\":false}")
+        XCTAssertEqual(try read()["id"], "1")
+        try request(2, "events.subscribe", "{\"enabled\":true}")
+        XCTAssertEqual(try read()["id"], "2")
+        guard gate.waitStarted(3) else { return XCTFail("reopening did not refresh the warm catalog") }
+
+        let search = "{\"query\":\"DataAnnotation\"}"
+        try request(3, "sessions", search)
+        let cached = try jsonDict(XCTUnwrap(read()["result"]))
+        XCTAssertEqual((cached["items"] as? [[String: Any]])?.count, 0)
+        gate.release()
+        XCTAssertEqual(try read()["event"], "\"rex.changed\"")
+        try request(4, "sessions", search)
+        let result = try read()
+        XCTAssertEqual(result["id"], "4")
+        XCTAssertTrue(result["result"]?.contains("/DataAnnotation") == true)
+        XCTAssertEqual(scans.load(), 1)
+    }
+
     func testEventGenerationRejectsStaleCacheAndActivity() throws {
         env.set("XDG_CACHE_HOME", makeTempDir())
         let h = Handler(ctx: Ctx(), cfg: .default())

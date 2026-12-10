@@ -198,6 +198,11 @@ public final class Handler {
                                         guard self != nil else { return }
                                         _ = write("{\"event\":\(JS.escapeGo("rex.changed"))}")
                                     }
+                                    // Reopening a resident picker re-enables this subscription.
+                                    // Filesystem and zoxide changes don't emit Rex events, so
+                                    // refresh warm rows here, not on each search keystroke.
+                                    // Cold launchers already refresh on their first list read.
+                                    if launcherLoaded { queueRefreshLocked() }
                                     cacheMu.unlock()
                                     let pump = APIEventPump { [weak self] in
                                         self?.requestLiveRefresh()

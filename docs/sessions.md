@@ -23,6 +23,8 @@ Cmd+Shift+P pins or unpins the selected session or local directory. Pinned rows 
 
 Rows have one leading session or directory icon. Pins follow the title. The current session has no extra circle; accessibility still announces its active state.
 
+Reopening the native picker shows cached rows immediately and refreshes the directory list in the background. New or newly visited folders appear even when Rex has emitted no session events.
+
 ## Activity
 
 Working shows `...`; a finished unread result shows a small, static theme-accent dot on the session or agent icon. A matching Rex seen receipt removes the dot. Working and unread are independent, so both can show. Blocked activity stays independent too. Unread-only rows do not animate. Accessibility announces “Finished, unread”. Raw `done` or `idle` state alone does not mean unread.
